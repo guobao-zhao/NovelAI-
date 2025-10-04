@@ -3,7 +3,7 @@ import axios from 'axios'
 // 创建axios实例
 const request = axios.create({
   baseURL: 'http://localhost:8000',
-  timeout: 60000,
+  timeout: 180000, // 增加到3分钟,支持AI长时间处理
 })
 
 // 请求拦截器
