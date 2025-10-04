@@ -746,7 +746,7 @@ const optimizeCurrentOutline = async () => {
   optimizing.value = true
   
   optimizeMessage = ElMessage({
-    message: '🤖 AI正在深度分析和优化您的大纲,这可能需要30-60秒...',
+    message: '🤖 AI正在深度分析和优化您的大纲，这可能需要1-3分钟，请耐心等待...',
     type: 'info',
     duration: 0,
     showClose: false,
