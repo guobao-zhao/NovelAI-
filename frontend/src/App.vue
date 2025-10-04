@@ -8,7 +8,7 @@ import { RouterLink, RouterView } from 'vue-router'
       <div class="header-content">
         <div class="logo">
           <el-icon :size="32" color="#409EFF"><Reading /></el-icon>
-          <h1>圣地 - 小说创作AI辅助系统</h1>
+          <h1>NovelAI+ ✨</h1>
         </div>
         <el-menu
           mode="horizontal"
