@@ -53,7 +53,7 @@ const goTo = (path: string) => {
       <el-card class="welcome-card" shadow="hover">
         <div class="welcome-content">
           <el-icon :size="80" color="#667eea"><Reading /></el-icon>
-          <h1>欢迎来到圣地</h1>
+          <h1>欢迎使用 NovelAI+</h1>
           <p class="subtitle">让AI帮你成为更好的小说作家</p>
           <p class="description">
             通过学习经典小说的写作风格和技巧，AI将帮助你提升作品质量，
