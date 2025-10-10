@@ -28,6 +28,11 @@ const router = createRouter({
       name: 'revise',
       component: () => import('../views/ReviseView.vue'),
     },
+    {
+      path: '/chat',
+      name: 'chat',
+      component: () => import('../views/ChatView.vue'),
+    },
   ],
 })
 

@@ -1,45 +1,33 @@
 """
-经典小说相关API
+经典小说学习相关API - 全新交互设计
+只保存写作纲领，不保存章节内容
 """
-from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException
+from fastapi import APIRouter, Depends, Form, HTTPException
 from sqlalchemy.orm import Session
-from typing import List, Optional
-import os
-import shutil
 from datetime import datetime
+from typing import Optional
 
 from database import get_db
-from models import ClassicNovel, ClassicChapter, StyleAnalysis
+from models import ClassicNovel
 from services.ai_service import ai_service
-from utils.file_parser import FileParser
-from config import settings
 
-router = APIRouter(prefix="/api/classic", tags=["经典小说"])
+router = APIRouter(prefix="/api/classic", tags=["经典学习"])
 
 
 @router.post("/create-novel")
 async def create_novel(
     novel_name: str = Form(...),
     author: str = Form(...),
-    user_id: int = Form(1),  # 暂时hardcode
+    user_id: int = Form(1),
     db: Session = Depends(get_db)
 ):
     """创建经典小说"""
-    
-    # 检查是否已存在
-    existing = db.query(ClassicNovel).filter(
-        ClassicNovel.novel_name == novel_name,
-        ClassicNovel.author == author
-    ).first()
-    
-    if existing:
-        raise HTTPException(status_code=400, detail="该小说已存在")
-    
-    # 创建小说
     novel = ClassicNovel(
         novel_name=novel_name,
         author=author,
-        upload_user_id=user_id
+        upload_user_id=user_id,
+        writing_guidelines=None,
+        chapters_analyzed=0
     )
     db.add(novel)
     db.commit()
@@ -47,23 +35,26 @@ async def create_novel(
     
     return {
         "message": "小说创建成功",
-        "novel_id": novel.novel_id,
-        "novel_name": novel.novel_name,
-        "author": novel.author
+        "novel_id": novel.novel_id
     }
 
 
-@router.post("/upload-chapter")
-async def upload_classic_chapter(
-    novel_id: int = Form(...),
-    chapter_title: str = Form(...),
-    content: Optional[str] = Form(None),
-    file: Optional[UploadFile] = File(None),
+@router.post("/novel/{novel_id}/analyze-chapter")
+async def analyze_and_merge_chapter(
+    novel_id: int,
+    content: str = Form(...),
     db: Session = Depends(get_db)
 ):
-    """上传经典小说章节（支持直接粘贴内容或上传文件）"""
+    """
+    分析章节并合并到写作纲领（不保存章节内容）
     
-    # 检查小说是否存在
+    流程：
+    1. 临时分析章节内容
+    2. 智能合并到现有纲领（去重）
+    3. 更新小说的写作纲领
+    4. 不保存章节内容
+    """
+    # 获取小说
     novel = db.query(ClassicNovel).filter(
         ClassicNovel.novel_id == novel_id
     ).first()
@@ -71,86 +62,40 @@ async def upload_classic_chapter(
     if not novel:
         raise HTTPException(status_code=404, detail="小说不存在")
     
-    chapter_content = None
-    file_path = None
-    
-    # 优先使用直接粘贴的内容
-    if content:
-        chapter_content = content.strip()
-        if not chapter_content:
-            raise HTTPException(status_code=400, detail="章节内容不能为空")
-    
-    # 如果没有内容，尝试解析文件
-    elif file:
-        # 检查文件格式
-        if not FileParser.is_supported_format(file.filename):
-            raise HTTPException(status_code=400, detail="不支持的文件格式，请上传txt、docx或pdf文件")
-        
-        # 检查文件大小
-        file.file.seek(0, 2)
-        file_size = file.file.tell()
-        file.file.seek(0)
-        
-        if file_size > settings.MAX_FILE_SIZE:
-            raise HTTPException(status_code=400, detail=f"文件大小超过限制（{settings.MAX_FILE_SIZE} bytes）")
-        
-        # 保存文件
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"{timestamp}_{file.filename}"
-        file_path = os.path.join(settings.UPLOAD_DIR, "classic", filename)
-        
-        os.makedirs(os.path.dirname(file_path), exist_ok=True)
-        
-        with open(file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-        
-        # 解析文件内容
-        chapter_content = FileParser.parse_file(file_path)
-        if not chapter_content:
-            if file_path and os.path.exists(file_path):
-                os.remove(file_path)
-            raise HTTPException(status_code=400, detail="文件解析失败")
-    
-    else:
-        raise HTTPException(status_code=400, detail="请提供章节内容或上传文件")
-    
-    # 创建章节记录
-    chapter = ClassicChapter(
-        novel_id=novel.novel_id,
-        chapter_title=chapter_title,
-        content=chapter_content,
-        file_path=file_path if file_path else None
-    )
-    db.add(chapter)
-    db.commit()
-    db.refresh(chapter)
-    
-    # 异步调用AI进行分析
     try:
-        analysis_result = await ai_service.analyze_classic_chapter(chapter_content)
+        # 1. 分析新章节
+        print(f"📖 开始分析《{novel.novel_name}》的章节...")
+        new_analysis = await ai_service.analyze_classic_chapter(content)
         
-        # 保存分析结果
-        analysis = StyleAnalysis(
-            chapter_id=chapter.chapter_id,
-            writing_style=analysis_result.get("writing_style"),
-            techniques=analysis_result.get("techniques"),
-            character_portrayal=analysis_result.get("character_portrayal"),
-            plot_design=analysis_result.get("plot_design")
+        # 2. 智能合并到现有纲领
+        print(f"🔄 合并到现有纲领...")
+        updated_guidelines = await ai_service.merge_chapter_to_guidelines(
+            novel_name=novel.novel_name,
+            author=novel.author,
+            existing_guidelines=novel.writing_guidelines,
+            new_chapter_analysis=new_analysis
         )
-        db.add(analysis)
+        
+        # 3. 更新数据库
+        novel.writing_guidelines = updated_guidelines
+        novel.chapters_analyzed = (novel.chapters_analyzed or 0) + 1
+        novel.last_analyzed_at = datetime.now()
+        novel.updated_at = datetime.now()
         db.commit()
-        db.refresh(analysis)
+        
+        print(f"✅ 纲领更新成功！已分析 {novel.chapters_analyzed} 个章节")
+        
+        return {
+            "message": f"章节分析完成，写作纲领已更新",
+            "novel_id": novel.novel_id,
+            "chapters_analyzed": novel.chapters_analyzed,
+            "guidelines": updated_guidelines
+        }
         
     except Exception as e:
-        print(f"AI分析失败: {str(e)}")
-        analysis = None
-    
-    return {
-        "message": "章节上传成功",
-        "chapter_id": chapter.chapter_id,
-        "novel_id": novel.novel_id,
-        "analysis_completed": analysis is not None
-    }
+        db.rollback()
+        print(f"❌ 分析失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"分析失败: {str(e)}")
 
 
 @router.get("/novels")
@@ -160,69 +105,58 @@ async def get_classic_novels(db: Session = Depends(get_db)):
     
     result = []
     for novel in novels:
-        chapter_count = db.query(ClassicChapter).filter(
-            ClassicChapter.novel_id == novel.novel_id
-        ).count()
-        
         result.append({
             "novel_id": novel.novel_id,
             "novel_name": novel.novel_name,
             "author": novel.author,
-            "chapter_count": chapter_count,
-            "created_at": novel.created_at
+            "chapters_analyzed": novel.chapters_analyzed or 0,
+            "has_guidelines": novel.writing_guidelines is not None,
+            "last_analyzed_at": novel.last_analyzed_at,
+            "created_at": novel.created_at,
+            "updated_at": novel.updated_at
         })
     
     return result
 
 
-@router.get("/novel/{novel_id}/chapters")
-async def get_novel_chapters(novel_id: int, db: Session = Depends(get_db)):
-    """获取小说的所有章节"""
-    chapters = db.query(ClassicChapter).filter(
-        ClassicChapter.novel_id == novel_id
-    ).all()
-    
-    result = []
-    for chapter in chapters:
-        analysis = db.query(StyleAnalysis).filter(
-            StyleAnalysis.chapter_id == chapter.chapter_id
-        ).first()
-        
-        result.append({
-            "chapter_id": chapter.chapter_id,
-            "chapter_title": chapter.chapter_title,
-            "uploaded_at": chapter.uploaded_at,
-            "has_analysis": analysis is not None,
-            "content_preview": chapter.content[:200] + "..." if len(chapter.content) > 200 else chapter.content
-        })
-    
-    return result
-
-
-@router.get("/chapter/{chapter_id}")
-async def get_chapter_detail(chapter_id: int, db: Session = Depends(get_db)):
-    """获取章节详情和分析结果"""
-    chapter = db.query(ClassicChapter).filter(
-        ClassicChapter.chapter_id == chapter_id
+@router.get("/novel/{novel_id}/guidelines")
+async def get_novel_guidelines(
+    novel_id: int,
+    db: Session = Depends(get_db)
+):
+    """获取小说的写作纲领"""
+    novel = db.query(ClassicNovel).filter(
+        ClassicNovel.novel_id == novel_id
     ).first()
     
-    if not chapter:
-        raise HTTPException(status_code=404, detail="章节不存在")
-    
-    analysis = db.query(StyleAnalysis).filter(
-        StyleAnalysis.chapter_id == chapter_id
-    ).first()
+    if not novel:
+        raise HTTPException(status_code=404, detail="小说不存在")
     
     return {
-        "chapter_id": chapter.chapter_id,
-        "chapter_title": chapter.chapter_title,
-        "content": chapter.content,
-        "uploaded_at": chapter.uploaded_at,
-        "analysis": {
-            "writing_style": analysis.writing_style,
-            "techniques": analysis.techniques,
-            "character_portrayal": analysis.character_portrayal,
-            "plot_design": analysis.plot_design
-        } if analysis else None
+        "novel_id": novel.novel_id,
+        "novel_name": novel.novel_name,
+        "author": novel.author,
+        "chapters_analyzed": novel.chapters_analyzed or 0,
+        "last_analyzed_at": novel.last_analyzed_at,
+        "writing_guidelines": novel.writing_guidelines,
+        "has_guidelines": novel.writing_guidelines is not None
     }
 
+
+@router.delete("/novel/{novel_id}")
+async def delete_novel(
+    novel_id: int,
+    db: Session = Depends(get_db)
+):
+    """删除经典小说"""
+    novel = db.query(ClassicNovel).filter(
+        ClassicNovel.novel_id == novel_id
+    ).first()
+    
+    if not novel:
+        raise HTTPException(status_code=404, detail="小说不存在")
+    
+    db.delete(novel)
+    db.commit()
+    
+    return {"message": "删除成功"}

@@ -1,0 +1,40 @@
+{
+  "models": [
+    {
+      "id": "qwen3-max-preview",
+      "name": "通义千问3 Max（预览版）",
+      "description": "最新最强的通义千问模型，推理能力强，适合复杂创作",
+      "provider": "dashscope",
+      "icon": "🚀"
+    },
+    {
+      "id": "qwen-max",
+      "name": "通义千问 Max",
+      "description": "稳定版本，综合能力强，适合日常创作",
+      "provider": "dashscope",
+      "icon": "⭐"
+    },
+    {
+      "id": "qwen-plus",
+      "name": "通义千问 Plus",
+      "description": "性价比高，响应快速，适合快速咨询",
+      "provider": "dashscope",
+      "icon": "⚡"
+    },
+    {
+      "id": "qwen-turbo",
+      "name": "通义千问 Turbo",
+      "description": "超快响应，适合简单对话",
+      "provider": "dashscope",
+      "icon": "💨"
+    },
+    {
+      "id": "deepseek-r1",
+      "name": "DeepSeek R1",
+      "description": "深度思考模型，适合复杂分析和创作",
+      "provider": "dashscope",
+      "icon": "🧠"
+    }
+  ],
+  "default_model": "qwen3-max-preview"
+}

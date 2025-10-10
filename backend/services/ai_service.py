@@ -1,12 +1,15 @@
 """
 AI服务 - 调用大模型进行分析和改造
 """
-from typing import Dict, Optional
+from typing import Dict, Optional, List, AsyncGenerator
 import json
+import os
 try:
     import openai
+    from openai import OpenAI
 except ImportError:
     openai = None
+    OpenAI = None
 
 try:
     import dashscope
@@ -24,6 +27,7 @@ class AIService:
         """初始化AI服务"""
         self.use_dashscope = False
         self.use_openai = False
+        self.chat_client = None  # 聊天专用客户端
         
         # 优先使用阿里百炼
         if settings.DASHSCOPE_API_KEY:
@@ -33,6 +37,14 @@ class AIService:
                 dashscope.api_key = settings.DASHSCOPE_API_KEY
                 self.use_dashscope = True
                 print("✅ 使用阿里百炼（DashScope）")
+                
+                # 初始化聊天专用客户端（使用 OpenAI 兼容模式）
+                if OpenAI:
+                    self.chat_client = OpenAI(
+                        api_key=settings.DASHSCOPE_API_KEY,
+                        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    )
+                    print("✅ 聊天服务使用 qwen3-max-preview 模型")
         
         # 备选OpenAI
         elif settings.OPENAI_API_KEY:
@@ -582,6 +594,265 @@ class AIService:
         except Exception as e:
             print(f"AI优化部分出错: {str(e)}")
             raise Exception(f"AI优化失败: {str(e)}")
+    
+    async def chat_stream(
+        self, 
+        messages: List[Dict[str, str]],
+        model: str = "qwen3-max-preview"
+    ) -> AsyncGenerator[str, None]:
+        """
+        聊天流式返回
+        
+        Args:
+            messages: 消息列表，格式为 [{"role": "user", "content": "..."}, ...]
+            model: 使用的模型名称
+            
+        Yields:
+            流式返回的文本片段
+        """
+        if not self.chat_client:
+            yield "错误：聊天服务未初始化，请检查 DASHSCOPE_API_KEY 配置"
+            return
+        
+        try:
+            # 使用指定的模型进行聊天
+            print(f"使用模型: {model}")
+            completion = self.chat_client.chat.completions.create(
+                model=model,
+                messages=messages,
+                stream=True
+            )
+            
+            # 流式返回结果
+            import asyncio
+            for chunk in completion:
+                if chunk.choices[0].delta.content:
+                    content = chunk.choices[0].delta.content
+                    yield content
+                    # 让出控制权，确保数据立即发送
+                    await asyncio.sleep(0)
+                    
+        except Exception as e:
+            error_msg = f"聊天服务错误: {str(e)}"
+            print(error_msg)
+            yield error_msg
+    
+    async def synthesize_writing_guidelines(
+        self,
+        novel_name: str,
+        author: str,
+        chapter_analyses: List[Dict]
+    ) -> Dict:
+        """
+        汇总多个章节的分析结果，提炼写作纲领
+        
+        Args:
+            novel_name: 小说名称
+            author: 作者
+            chapter_analyses: 各章节的分析结果列表
+            
+        Returns:
+            汇总的写作纲领字典
+        """
+        # 构建提示词
+        analyses_text = ""
+        for i, analysis in enumerate(chapter_analyses, 1):
+            analyses_text += f"\n\n### 章节{i}分析:\n"
+            analyses_text += f"写作风格: {json.dumps(analysis.get('writing_style', {}), ensure_ascii=False)}\n"
+            analyses_text += f"写作技巧: {json.dumps(analysis.get('techniques', {}), ensure_ascii=False)}\n"
+            analyses_text += f"人物刻画: {json.dumps(analysis.get('character_portrayal', {}), ensure_ascii=False)}\n"
+            analyses_text += f"剧情设定: {json.dumps(analysis.get('plot_design', {}), ensure_ascii=False)}\n"
+        
+        prompt = f"""你是一位资深的文学评论家和写作导师。请分析《{novel_name}》（作者：{author}）的多个章节分析结果，提炼出统一的写作纲领和技巧指南。
+
+{analyses_text}
+
+请从以下维度进行汇总提炼，形成一套可复用的写作指南：
+
+1. **核心写作风格** (core_style)：
+   - 总结该作品的整体叙事风格
+   - 提炼语言特色的共性
+   - 归纳修辞手法的运用规律
+
+2. **关键写作技巧** (key_techniques)：
+   - 场景描写的核心方法
+   - 对话设计的要点
+   - 情感渲染的技巧
+
+3. **人物刻画要领** (character_methods)：
+   - 人物塑造的核心手法
+   - 心理描写的技巧
+   - 行为逻辑的构建方式
+
+4. **剧情设计原则** (plot_principles)：
+   - 冲突设置的方法论
+   - 节奏控制的要点
+   - 伏笔布局的技巧
+
+5. **实用写作建议** (practical_tips)：
+   - 开篇技巧
+   - 承转技巧
+   - 结尾技巧
+   - 常见问题与解决方案
+
+请严格按照以下JSON格式返回：
+{{
+    "core_style": {{
+        "narrative_style": "...",
+        "language_features": "...",
+        "rhetoric_patterns": "..."
+    }},
+    "key_techniques": {{
+        "scene_writing": "...",
+        "dialogue_design": "...",
+        "emotion_rendering": "..."
+    }},
+    "character_methods": {{
+        "personality_shaping": "...",
+        "psychology_description": "...",
+        "behavior_logic": "..."
+    }},
+    "plot_principles": {{
+        "conflict_setting": "...",
+        "pacing_control": "...",
+        "foreshadowing": "..."
+    }},
+    "practical_tips": {{
+        "opening": "...",
+        "transition": "...",
+        "ending": "...",
+        "common_issues": "..."
+    }}
+}}"""
+        
+        try:
+            if self.use_dashscope:
+                result = await self._call_dashscope(prompt, json_mode=True)
+            elif self.use_openai:
+                result = await self._call_openai(prompt, json_mode=True)
+            else:
+                result = self._get_example_guidelines()
+            
+            return result
+        except Exception as e:
+            print(f"AI汇总写作纲领出错: {str(e)}")
+            return self._get_example_guidelines()
+    
+    async def merge_chapter_to_guidelines(
+        self,
+        novel_name: str,
+        author: str,
+        existing_guidelines: Dict,
+        new_chapter_analysis: Dict
+    ) -> Dict:
+        """
+        智能合并新章节分析到现有写作纲领（去重、提炼）
+        
+        Args:
+            novel_name: 小说名称
+            author: 作者
+            existing_guidelines: 现有的写作纲领
+            new_chapter_analysis: 新章节的分析结果
+            
+        Returns:
+            更新后的写作纲领
+        """
+        existing_text = json.dumps(existing_guidelines, ensure_ascii=False, indent=2) if existing_guidelines else "暂无"
+        new_analysis_text = json.dumps(new_chapter_analysis, ensure_ascii=False, indent=2)
+        
+        prompt = f"""你是一位资深的文学评论家和写作导师。现在需要将《{novel_name}》（作者：{author}）的新章节分析结果，智能合并到现有的写作纲领中。
+
+**现有写作纲领：**
+```json
+{existing_text}
+```
+
+**新章节分析结果：**
+```json
+{new_analysis_text}
+```
+
+**任务要求：**
+1. **去重**：如果新章节的特征与现有纲领重复或相似，不要重复添加
+2. **提炼**：提取新章节中独特的、有价值的写作技巧和特征
+3. **融合**：将新特征自然地融入现有纲领，保持结构完整
+4. **精炼**：保持纲领简洁实用，避免冗余描述
+5. **增强**：如果新章节提供了更好的表述或更深刻的见解，可以替换或增强现有内容
+
+请严格按照以下JSON格式返回更新后的完整纲领：
+{{
+    "core_style": {{
+        "narrative_style": "...",
+        "language_features": "...",
+        "rhetoric_patterns": "..."
+    }},
+    "key_techniques": {{
+        "scene_writing": "...",
+        "dialogue_design": "...",
+        "emotion_rendering": "..."
+    }},
+    "character_methods": {{
+        "personality_shaping": "...",
+        "psychology_description": "...",
+        "behavior_logic": "..."
+    }},
+    "plot_principles": {{
+        "conflict_setting": "...",
+        "pacing_control": "...",
+        "foreshadowing": "..."
+    }},
+    "practical_tips": {{
+        "opening": "...",
+        "transition": "...",
+        "ending": "...",
+        "common_issues": "..."
+    }}
+}}"""
+        
+        try:
+            if self.use_dashscope:
+                result = await self._call_dashscope(prompt, json_mode=True)
+            elif self.use_openai:
+                result = await self._call_openai(prompt, json_mode=True)
+            else:
+                result = new_chapter_analysis  # 测试模式
+            
+            return result
+        except Exception as e:
+            print(f"AI合并写作纲领出错: {str(e)}")
+            # 出错时返回现有纲领
+            return existing_guidelines if existing_guidelines else new_chapter_analysis
+    
+    def _get_example_guidelines(self) -> Dict:
+        """获取示例写作纲领（用于测试）"""
+        return {
+            "core_style": {
+                "narrative_style": "第三人称全知视角，节奏张弛有度",
+                "language_features": "文字简洁有力，富有画面感",
+                "rhetoric_patterns": "善用比喻、拟人等修辞手法"
+            },
+            "key_techniques": {
+                "scene_writing": "通过环境描写烘托氛围，注重细节刻画",
+                "dialogue_design": "对话简练传神，符合人物性格",
+                "emotion_rendering": "通过细节和动作展现情感变化"
+            },
+            "character_methods": {
+                "personality_shaping": "通过行为和对话展现性格特点",
+                "psychology_description": "细腻刻画人物内心活动",
+                "behavior_logic": "人物行为符合性格和背景设定"
+            },
+            "plot_principles": {
+                "conflict_setting": "层层递进的冲突设置，矛盾逐步升级",
+                "pacing_control": "快慢结合，张弛有致",
+                "foreshadowing": "巧妙埋下伏笔，引人入胜"
+            },
+            "practical_tips": {
+                "opening": "制造悬念或冲突，快速吸引读者",
+                "transition": "自然过渡，保持节奏感",
+                "ending": "留白或反转，让读者回味",
+                "common_issues": "避免过度描写，保持故事推进"
+            }
+        }
 
 
 # 创建全局AI服务实例

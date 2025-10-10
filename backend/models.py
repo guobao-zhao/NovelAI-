@@ -25,7 +25,7 @@ class User(Base):
 
 
 class ClassicNovel(Base):
-    """经典小说表"""
+    """经典小说表 - 只保存写作纲领，不保存章节内容"""
     __tablename__ = "classic_novels"
     
     novel_id = Column(Integer, primary_key=True, index=True, autoincrement=True)
@@ -33,42 +33,19 @@ class ClassicNovel(Base):
     author = Column(String(100))
     upload_user_id = Column(Integer, ForeignKey("users.user_id"))
     created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+    
+    # 写作纲领（动态更新）
+    writing_guidelines = Column(JSON)  # 完整的写作纲领
+    chapters_analyzed = Column(Integer, default=0)  # 已分析的章节数
+    last_analyzed_at = Column(DateTime)  # 最后一次分析时间
     
     # 关系
     uploader = relationship("User", back_populates="classic_novels")
-    chapters = relationship("ClassicChapter", back_populates="novel", cascade="all, delete-orphan")
 
 
-class ClassicChapter(Base):
-    """经典章节表"""
-    __tablename__ = "classic_chapters"
-    
-    chapter_id = Column(Integer, primary_key=True, index=True, autoincrement=True)
-    novel_id = Column(Integer, ForeignKey("classic_novels.novel_id"))
-    chapter_title = Column(String(200), nullable=False)
-    content = Column(Text, nullable=False)
-    file_path = Column(String(500))
-    uploaded_at = Column(DateTime, default=datetime.now)
-    
-    # 关系
-    novel = relationship("ClassicNovel", back_populates="chapters")
-    analysis = relationship("StyleAnalysis", back_populates="chapter", uselist=False)
-
-
-class StyleAnalysis(Base):
-    """风格分析表"""
-    __tablename__ = "style_analyses"
-    
-    analysis_id = Column(Integer, primary_key=True, index=True, autoincrement=True)
-    chapter_id = Column(Integer, ForeignKey("classic_chapters.chapter_id"), unique=True)
-    writing_style = Column(JSON)  # 写作风格（JSON格式）
-    techniques = Column(JSON)     # 写作技巧（JSON格式）
-    character_portrayal = Column(JSON)  # 人物刻画（JSON格式）
-    plot_design = Column(JSON)    # 剧情设定（JSON格式）
-    created_at = Column(DateTime, default=datetime.now)
-    
-    # 关系
-    chapter = relationship("ClassicChapter", back_populates="analysis")
+# 注意：ClassicChapter 和 StyleAnalysis 表已废弃，不再使用
+# 现在直接在 ClassicNovel 中保存动态更新的写作纲领
 
 
 class UserChapter(Base):
@@ -138,4 +115,18 @@ class NovelOutline(Base):
     
     # 关系
     user = relationship("User", back_populates="novel_outlines")
+
+
+class ChatMessage(Base):
+    """聊天消息表"""
+    __tablename__ = "chat_messages"
+    
+    message_id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)  # 可选，暂时允许为空
+    role = Column(String(20), nullable=False)  # user 或 assistant
+    content = Column(Text, nullable=False)  # 消息内容
+    created_at = Column(DateTime, default=datetime.now)
+    
+    # 可以添加关系，但暂时不需要
+    # user = relationship("User")
 

@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 import os
 
-from api import classic, user_chapter, outline
+from api import classic, user_chapter, outline, chat
 from config import settings
 
 # 创建FastAPI应用
@@ -19,16 +19,22 @@ app = FastAPI(
 # 配置CORS（允许前端跨域访问）
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],  # Vue开发服务器
+    allow_origins=[
+        "http://localhost:5173", 
+        "http://127.0.0.1:5173",
+        "null"  # 允许本地文件访问（file:// 协议）
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["*"],  # 暴露所有响应头
 )
 
 # 注册路由
 app.include_router(classic.router)
 app.include_router(user_chapter.router)
 app.include_router(outline.router)
+app.include_router(chat.router)
 
 # 创建上传目录
 os.makedirs(settings.UPLOAD_DIR, exist_ok=True)

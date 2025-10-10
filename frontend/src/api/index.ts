@@ -37,27 +37,32 @@ export const classicAPI = {
     formData.append('author', data.author)
     return request.post('/api/classic/create-novel', formData)
   },
-  // 上传经典章节
-  uploadChapter: (data: FormData) => request.post('/api/classic/upload-chapter', data),
+  // 分析章节并合并到纲领（不保存章节）
+  analyzeChapter: (novelId: number, content: string) => {
+    const formData = new FormData()
+    formData.append('content', content)
+    return request.post(`/api/classic/novel/${novelId}/analyze-chapter`, formData)
+  },
   // 获取小说列表
   getNovels: () => request.get('/api/classic/novels'),
-  // 获取章节列表
-  getChapters: (novelId: number) => request.get(`/api/classic/novel/${novelId}/chapters`),
-  // 获取章节详情
-  getChapterDetail: (chapterId: number) => request.get(`/api/classic/chapter/${chapterId}`),
+  // 获取写作纲领
+  getGuidelines: (novelId: number) => request.get(`/api/classic/novel/${novelId}/guidelines`),
+  // 删除小说
+  deleteNovel: (novelId: number) => request.delete(`/api/classic/novel/${novelId}`),
 }
 
 export const userChapterAPI = {
   // 上传用户章节
   uploadChapter: (data: FormData) => request.post('/api/user-chapter/upload', data),
-  // 改造章节（支持再次改造）
-  reviseChapter: (chapterId: number, novelId?: number, outlineId?: number, sourceContent?: string) => {
+  // 改造章节（支持再次改造和使用写作纲领）
+  reviseChapter: (chapterId: number, novelId?: number, outlineId?: number, sourceContent?: string, useGuidelines: boolean = true) => {
     const params = new URLSearchParams()
     if (novelId) params.append('reference_novel_id', novelId.toString())
     if (outlineId) params.append('outline_id', outlineId.toString())
     
-    // 使用 JSON body 发送 source_content（如果有的话）
-    const body = sourceContent ? { source_content: sourceContent } : {}
+    // 使用 JSON body 发送参数
+    const body: any = { use_guidelines: useGuidelines }
+    if (sourceContent) body.source_content = sourceContent
     return request.post(`/api/user-chapter/${chapterId}/revise?${params.toString()}`, body)
   },
   // 获取用户章节列表
@@ -117,5 +122,38 @@ export const outlineAPI = {
   },
   // 删除大纲
   deleteOutline: (outlineId: number) => request.delete(`/api/outline/${outlineId}`)
+}
+
+export const chatAPI = {
+  // 获取可用模型列表
+  getModels: () => request.get('/api/chat/models'),
+  // 发送聊天消息（流式）
+  sendMessage: (message: string, userId?: number, model?: string) => {
+    // 返回 EventSource 用于接收流式数据
+    return fetch(`http://localhost:8000/api/chat/send`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ 
+        message, 
+        user_id: userId,
+        model: model 
+      })
+    })
+  },
+  // 获取聊天历史
+  getHistory: (limit: number = 50, userId?: number) => {
+    const params = new URLSearchParams()
+    params.append('limit', limit.toString())
+    if (userId) params.append('user_id', userId.toString())
+    return request.get(`/api/chat/history?${params.toString()}`)
+  },
+  // 清空聊天历史
+  clearHistory: (userId?: number) => {
+    const params = new URLSearchParams()
+    if (userId) params.append('user_id', userId.toString())
+    return request.delete(`/api/chat/history?${params.toString()}`)
+  }
 }
 

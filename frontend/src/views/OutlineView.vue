@@ -1,9 +1,16 @@
 <template>
   <div class="outline-container">
-    <div class="header">
-      <h1>📖 小说大纲管理</h1>
+    <div class="page-header">
+      <div class="header-left">
+        <el-icon :size="32" color="#409EFF"><Document /></el-icon>
+        <div class="header-text">
+          <h1>小说大纲管理</h1>
+          <p class="subtitle">构建完整的故事框架，让创作有章可循</p>
+        </div>
+      </div>
       <el-button type="primary" size="large" @click="openCreateDialog">
-        创建新大纲
+        <el-icon><Plus /></el-icon>
+        创建大纲
       </el-button>
     </div>
 
@@ -13,39 +20,71 @@
         v-for="outline in outlines" 
         :key="outline.outline_id" 
         class="outline-card" 
+        :class="{ 'has-optimization': outline.has_optimization }"
         shadow="hover"
       >
-        <template #header>
-          <div class="card-header">
-            <span class="novel-title">{{ outline.novel_title }}</span>
-            <el-tag :type="outline.has_optimization ? 'success' : 'info'" size="small">
-              {{ outline.has_optimization ? '已优化' : '待优化' }}
-            </el-tag>
+        <div class="outline-content">
+          <div class="outline-icon">
+            <el-icon :size="50"><DocumentCopy /></el-icon>
           </div>
-        </template>
-        
-        <div class="card-content">
-          <p class="created-time">创建时间:{{ formatTime(outline.created_at) }}</p>
-          <p class="updated-time">更新时间:{{ formatTime(outline.updated_at) }}</p>
+          
+          <div class="outline-info">
+            <h3 class="outline-title">{{ outline.novel_title }}</h3>
+            
+            <div class="outline-stats">
+              <div class="stat-item">
+                <el-icon color="#909399"><Clock /></el-icon>
+                <span>{{ formatTime(outline.created_at) }}</span>
+              </div>
+              <div class="stat-item" v-if="outline.has_optimization">
+                <el-icon color="#67C23A"><CircleCheck /></el-icon>
+                <span>已优化</span>
+              </div>
+              <div class="stat-item" v-else>
+                <el-icon color="#E6A23C"><Warning /></el-icon>
+                <span>待优化</span>
+              </div>
+            </div>
+          </div>
         </div>
-        
-        <template #footer>
-          <div class="card-actions">
-            <el-button type="primary" @click="viewOutline(outline.outline_id)">查看详情</el-button>
-            <el-button 
-              v-if="!outline.has_optimization" 
-              type="success" 
-              @click="optimizeOutline(outline.outline_id)"
-            >
-              AI优化
-            </el-button>
-            <el-button type="danger" @click="deleteOutline(outline.outline_id)">删除</el-button>
-          </div>
-        </template>
+
+        <div class="outline-actions">
+          <el-button 
+            type="primary" 
+            @click="viewOutline(outline.outline_id)"
+            :icon="View"
+          >
+            查看详情
+          </el-button>
+          <el-button 
+            v-if="!outline.has_optimization" 
+            type="success" 
+            @click="optimizeOutline(outline.outline_id)"
+            :icon="MagicStick"
+          >
+            AI优化
+          </el-button>
+          <el-button 
+            type="danger"
+            text
+            @click="deleteOutline(outline.outline_id)"
+            :icon="Delete"
+          >
+          </el-button>
+        </div>
       </el-card>
     </div>
 
-    <el-empty v-else description="还没有创建小说大纲,点击上方【创建新大纲】开始吧!" />
+    <el-empty 
+      v-else 
+      description="还没有创建小说大纲"
+      :image-size="200"
+    >
+      <el-button type="primary" size="large" @click="openCreateDialog">
+        <el-icon><Plus /></el-icon>
+        创建第一个大纲
+      </el-button>
+    </el-empty>
 
     <!-- 创建大纲对话框 -->
     <el-dialog 
@@ -161,28 +200,13 @@
                 </div>
               </div>
               <div class="content-area">
-                <el-form label-width="100px" class="edit-form">
-                  <el-form-item label="势力门派">
-                    <el-input
-                      v-model="editContent.world.factionsStr"
-                      type="textarea"
-                      :rows="3"
-                      placeholder="每行一个势力,格式:势力名:说明"
-                    />
-                  </el-form-item>
-                  <el-form-item label="地理环境">
-                    <el-input v-model="editContent.world.geography" type="textarea" :rows="3" placeholder="描述世界的地理环境和区域分布..." />
-                  </el-form-item>
-                  <el-form-item label="文化背景">
-                    <el-input v-model="editContent.world.culture" type="textarea" :rows="3" placeholder="描述世界的文化特色和社会习俗..." />
-                  </el-form-item>
-                  <el-form-item label="历史传承">
-                    <el-input v-model="editContent.world.history" type="textarea" :rows="3" placeholder="描述世界的历史发展和重要事件..." />
-                  </el-form-item>
-                  <el-form-item label="势力关系">
-                    <el-input v-model="editContent.world.relationships" type="textarea" :rows="3" placeholder="描述各势力之间的关系网络..." />
-                  </el-form-item>
-                </el-form>
+                <el-input
+                  v-model="editContent.world.description"
+                  type="textarea"
+                  :rows="18"
+                  placeholder="描述小说的世界观设定,包括世界结构、势力分布、历史背景、文化特色等..."
+                  class="edit-textarea"
+                />
               </div>
             </div>
           </el-tab-pane>
@@ -378,11 +402,7 @@ const editContent = ref<any>({
   original: '',
   optimized: '',
   world: {
-    factionsStr: '',
-    geography: '',
-    culture: '',
-    history: '',
-    relationships: ''
+    description: ''
   },
   power: {
     levelsStr: '',
@@ -479,12 +499,12 @@ const initEditContent = (outline: any) => {
   
   // 世界观
   if (outline.world_setting) {
-    const ws = outline.world_setting
-    editContent.value.world.factionsStr = (ws.factions || []).join('\n')
-    editContent.value.world.geography = ws.geography || ''
-    editContent.value.world.culture = ws.culture || ''
-    editContent.value.world.history = ws.history || ''
-    editContent.value.world.relationships = ws.relationships || ''
+    // 如果是JSON格式,转换为字符串
+    if (typeof outline.world_setting === 'object') {
+      editContent.value.world.description = JSON.stringify(outline.world_setting, null, 2)
+    } else {
+      editContent.value.world.description = outline.world_setting || ''
+    }
   }
   
   // 实力体系
@@ -532,13 +552,8 @@ const saveSection = async (sectionName: string) => {
     } else if (sectionName === 'optimized_outline') {
       updateData.optimized_outline = editContent.value.optimized
     } else if (sectionName === 'world_setting') {
-      updateData.world_setting = {
-        factions: editContent.value.world.factionsStr.split('\n').filter((l: string) => l.trim()),
-        geography: editContent.value.world.geography,
-        culture: editContent.value.world.culture,
-        history: editContent.value.world.history,
-        relationships: editContent.value.world.relationships
-      }
+      // 直接使用文本内容
+      updateData.world_setting = editContent.value.world.description
     } else if (sectionName === 'power_system') {
       const levels = editContent.value.power.levelsStr.split('\n\n').filter((l: string) => l.trim()).map((block: string) => {
         const lines = block.split('\n').filter((l: string) => l.trim())
@@ -814,61 +829,115 @@ onMounted(() => {
 <style scoped>
 .outline-container {
   width: 100%;
-  padding: 0 60px;
-  box-sizing: border-box;
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 30px 40px;
 }
 
-.header {
+.page-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 30px;
+  margin-bottom: 40px;
+  padding: 30px;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  border-radius: 16px;
+  color: white;
 }
 
-.header h1 {
-  font-size: 32px;
-  color: #2c3e50;
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.header-text h1 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 600;
+}
+
+.subtitle {
+  margin: 5px 0 0 0;
+  font-size: 14px;
+  opacity: 0.9;
 }
 
 .outlines-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(350px, 1fr));
-  gap: 30px;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 24px;
 }
 
 .outline-card {
-  min-height: 220px;
-  transition: all 0.3s;
-  border-radius: 8px;
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  border-radius: 12px;
+  overflow: hidden;
 }
 
 .outline-card:hover {
-  transform: translateY(-5px);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  transform: translateY(-8px);
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.15);
 }
 
-.card-header {
+.outline-card.has-optimization {
+  border: 2px solid #67C23A;
+}
+
+.outline-content {
   display: flex;
-  justify-content: space-between;
+  gap: 20px;
+  padding: 20px;
+  align-items: flex-start;
+}
+
+.outline-icon {
+  flex-shrink: 0;
+  width: 70px;
+  height: 70px;
+  display: flex;
   align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  border-radius: 12px;
+  color: white;
 }
 
-.novel-title {
-  font-size: 18px;
-  font-weight: bold;
-  color: #409eff;
+.outline-info {
+  flex: 1;
+  min-width: 0;
 }
 
-.card-content p {
-  margin: 10px 0;
-  font-size: 14px;
-  color: #666;
+.outline-title {
+  margin: 0 0 12px 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: #303133;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.card-actions {
+.outline-stats {
   display: flex;
-  gap: 10px;
+  gap: 16px;
   flex-wrap: wrap;
+}
+
+.stat-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  color: #606266;
+}
+
+.outline-actions {
+  display: flex;
+  gap: 8px;
+  padding: 0 20px 20px 20px;
+  border-top: 1px solid #EBEEF5;
+  padding-top: 16px;
 }
 
 .outline-detail {

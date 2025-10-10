@@ -6,10 +6,11 @@ from sqlalchemy.orm import Session
 from typing import Optional
 import os
 import shutil
+import json
 from datetime import datetime
 
 from database import get_db
-from models import UserChapter, RevisedVersion, ClassicNovel, ClassicChapter, StyleAnalysis, NovelOutline
+from models import UserChapter, RevisedVersion, ClassicNovel, NovelOutline
 from services.ai_service import ai_service
 from utils.file_parser import FileParser
 from config import settings
@@ -81,9 +82,10 @@ async def revise_chapter(
     db: Session = Depends(get_db),
     reference_novel_id: Optional[int] = None,
     outline_id: Optional[int] = None,
+    use_guidelines: bool = Body(default=True, embed=True),  # 是否使用写作纲领（默认使用）
     source_content: Optional[str] = Body(default=None, embed=True),  # 可以基于已改造的内容再次改造
 ):
-    """改造用户章节（支持基于原文或已改造内容进行改造）"""
+    """改造用户章节（支持使用写作纲领或传统章节分析）"""
     
     # 获取用户章节
     user_chapter = db.query(UserChapter).filter(
@@ -118,29 +120,42 @@ async def revise_chapter(
         
         if novel:
             novel_name = novel.novel_name
-            chapters = db.query(ClassicChapter).filter(
-                ClassicChapter.novel_id == reference_novel_id
-            ).limit(3).all()
             
-            for chapter in chapters:
-                analysis = db.query(StyleAnalysis).filter(
-                    StyleAnalysis.chapter_id == chapter.chapter_id
-                ).first()
+            # 使用写作纲领
+            if novel.writing_guidelines:
+                guidelines = novel.writing_guidelines
+                style_knowledge += f"\n【{novel.novel_name} - 作家级写作纲领】\n"
+                style_knowledge += f"作者：{novel.author}\n"
+                style_knowledge += f"已分析章节数：{novel.chapters_analyzed or 0}\n\n"
                 
-                if analysis:
-                    style_knowledge += f"\n【{chapter.chapter_title}】\n"
-                    style_knowledge += f"写作风格: {analysis.writing_style}\n"
-                    style_knowledge += f"写作技巧: {analysis.techniques}\n"
+                if isinstance(guidelines, dict):
+                    if guidelines.get("core_style"):
+                        style_knowledge += f"📖 核心风格：\n{json.dumps(guidelines['core_style'], ensure_ascii=False, indent=2)}\n\n"
+                    if guidelines.get("key_techniques"):
+                        style_knowledge += f"✨ 关键技巧：\n{json.dumps(guidelines['key_techniques'], ensure_ascii=False, indent=2)}\n\n"
+                    if guidelines.get("character_methods"):
+                        style_knowledge += f"👥 人物刻画：\n{json.dumps(guidelines['character_methods'], ensure_ascii=False, indent=2)}\n\n"
+                    if guidelines.get("plot_principles"):
+                        style_knowledge += f"📈 剧情设计：\n{json.dumps(guidelines['plot_principles'], ensure_ascii=False, indent=2)}\n\n"
+                    if guidelines.get("practical_tips"):
+                        style_knowledge += f"💡 实用建议：\n{json.dumps(guidelines['practical_tips'], ensure_ascii=False, indent=2)}\n\n"
+            else:
+                style_knowledge += f"\n【{novel.novel_name}】\n"
+                style_knowledge += f"该小说还没有分析章节，请先上传章节进行分析。\n"
     else:
         # 使用所有经典小说的综合风格
-        analyses = db.query(StyleAnalysis).limit(5).all()
-        for analysis in analyses:
-            chapter = db.query(ClassicChapter).filter(
-                ClassicChapter.chapter_id == analysis.chapter_id
-            ).first()
-            if chapter:
-                style_knowledge += f"\n【经典参考】\n"
-                style_knowledge += f"写作风格: {analysis.writing_style}\n"
+        novels = db.query(ClassicNovel).filter(
+            ClassicNovel.writing_guidelines.isnot(None)
+        ).limit(3).all()
+        
+        if novels:
+            style_knowledge += "\n【综合经典风格】\n"
+            for novel in novels:
+                style_knowledge += f"\n《{novel.novel_name}》（{novel.author}）\n"
+                if novel.writing_guidelines and isinstance(novel.writing_guidelines, dict):
+                    core = novel.writing_guidelines.get("core_style", {})
+                    if core:
+                        style_knowledge += f"风格特点: {json.dumps(core, ensure_ascii=False)}\n"
     
     # 获取小说大纲信息（如果指定）
     outline_context = ""

@@ -20,6 +20,7 @@ import { RouterLink, RouterView } from 'vue-router'
           <el-menu-item index="/classic">经典学习</el-menu-item>
           <el-menu-item index="/outline">大纲优化</el-menu-item>
           <el-menu-item index="/my-chapters">我的章节</el-menu-item>
+          <el-menu-item index="/chat">AI助手</el-menu-item>
         </el-menu>
       </div>
     </el-header>

@@ -15,6 +15,7 @@ const revising = ref(false)
 const selectedNovelId = ref<number>()
 const selectedOutlineId = ref<number>()
 const useOutline = ref(false)  // 是否使用大纲
+const useGuidelines = ref(true)  // 是否使用写作纲领（默认启用）
 const novels = ref<any[]>([])
 const outlines = ref<any[]>([])
 
@@ -73,7 +74,9 @@ const startRevise = async () => {
       const result = await userChapterAPI.reviseChapter(
         chapterId.value,
         selectedNovelId.value,
-        useOutline.value ? selectedOutlineId.value : undefined  // 只有勾选时才传入大纲ID
+        useOutline.value ? selectedOutlineId.value : undefined,  // 只有勾选时才传入大纲ID
+        undefined,  // sourceContent
+        useGuidelines.value  // 传入写作纲领选项
       ) as any
       
       ElMessage.success('改造成功！')
@@ -110,7 +113,8 @@ const reviseAgain = async () => {
         chapterId.value,
         selectedNovelId.value,
         useOutline.value ? selectedOutlineId.value : undefined,  // 只有勾选时才传入大纲ID
-        selectedVersion.value.revised_content  // 传入已改造的内容
+        selectedVersion.value.revised_content,  // 传入已改造的内容
+        useGuidelines.value  // 传入写作纲领选项
       ) as any
       
       ElMessage.success('再次改造成功！')
@@ -228,6 +232,52 @@ onMounted(() => {
               {{ chapterDetail.versions && chapterDetail.versions.length > 0 ? '改造版本' : '开始改造' }}
             </h3>
             <div class="header-actions">
+              <!-- 经典小说选择 -->
+              <el-select 
+                v-model="selectedNovelId" 
+                placeholder="选择经典小说风格" 
+                style="width: 250px; margin-right: 15px;"
+                size="small"
+                clearable
+              >
+                <el-option
+                  v-for="novel in novels"
+                  :key="novel.novel_id"
+                  :label="`${novel.novel_name}（${novel.author}）`"
+                  :value="novel.novel_id"
+                >
+                  <span>{{ novel.novel_name }}</span>
+                  <el-tag v-if="novel.has_guidelines" type="success" size="small" style="margin-left: 8px;">
+                    已生成纲领
+                  </el-tag>
+                  <el-tag v-if="novel.chapters_analyzed > 0" type="warning" size="small" style="margin-left: 4px;">
+                    {{ novel.chapters_analyzed }}章
+                  </el-tag>
+                </el-option>
+              </el-select>
+              
+              <!-- 写作纲领选项 -->
+              <el-tooltip 
+                content="使用作家级写作纲领进行改造，效果更专业！（需要先上传并分析经典小说章节）" 
+                placement="top"
+                v-if="selectedNovelId"
+              >
+                <el-checkbox 
+                  v-model="useGuidelines" 
+                  :disabled="!novels.find(n => n.novel_id === selectedNovelId)?.has_guidelines"
+                  style="margin-right: 15px;"
+                >
+                  使用写作纲领
+                  <el-tag 
+                    v-if="useGuidelines && novels.find(n => n.novel_id === selectedNovelId)?.has_guidelines" 
+                    type="success" 
+                    size="small"
+                  >
+                    作家级
+                  </el-tag>
+                </el-checkbox>
+              </el-tooltip>
+              
               <!-- 大纲参考勾选 -->
               <el-tooltip content="勾选后AI会参考大纲设定进行改造，避免战力失控" placement="top">
                 <el-checkbox v-model="useOutline" :disabled="outlines.length === 0">
