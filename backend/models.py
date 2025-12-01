@@ -14,6 +14,8 @@ class User(Base):
     user_id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     username = Column(String(50), unique=True, nullable=False, index=True)
     email = Column(String(100), unique=True, nullable=False)
+    password_hash = Column(String(255), nullable=False)  # 加密后的密码
+    is_active = Column(Boolean, default=True)  # 账号状态
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
     
@@ -22,6 +24,7 @@ class User(Base):
     user_chapters = relationship("UserChapter", back_populates="user")
     publish_records = relationship("PublishRecord", back_populates="user")
     novel_outlines = relationship("NovelOutline", back_populates="user")
+    ai_configs = relationship("UserAIConfig", back_populates="user", cascade="all, delete-orphan")
 
 
 class ClassicNovel(Base):
@@ -129,4 +132,23 @@ class ChatMessage(Base):
     
     # 可以添加关系，但暂时不需要
     # user = relationship("User")
+
+
+class UserAIConfig(Base):
+    """用户AI配置表 - 存储每个用户的大模型配置"""
+    __tablename__ = "user_ai_configs"
+    
+    config_id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=False)
+    provider = Column(String(50), nullable=False)  # 'openai', 'dashscope', 'wenxin'
+    api_key = Column(String(500), nullable=False)  # API密钥（加密存储）
+    api_base_url = Column(String(255))  # 可选：自定义API地址
+    model_name = Column(String(100), nullable=False)  # 使用的模型名称
+    is_active = Column(Boolean, default=False)  # 是否为当前使用的配置
+    config_name = Column(String(100))  # 配置名称（用户自定义）
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+    
+    # 关系
+    user = relationship("User", back_populates="ai_configs")
 

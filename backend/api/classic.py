@@ -8,8 +8,9 @@ from datetime import datetime
 from typing import Optional
 
 from database import get_db
-from models import ClassicNovel
-from services.ai_service import ai_service
+from models import ClassicNovel, User
+from services.ai_service import ai_service, get_user_ai_service
+from utils.auth import get_current_user
 
 router = APIRouter(prefix="/api/classic", tags=["经典学习"])
 
@@ -18,14 +19,14 @@ router = APIRouter(prefix="/api/classic", tags=["经典学习"])
 async def create_novel(
     novel_name: str = Form(...),
     author: str = Form(...),
-    user_id: int = Form(1),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """创建经典小说"""
     novel = ClassicNovel(
         novel_name=novel_name,
         author=author,
-        upload_user_id=user_id,
+        upload_user_id=current_user.user_id,
         writing_guidelines=None,
         chapters_analyzed=0
     )
@@ -43,6 +44,7 @@ async def create_novel(
 async def analyze_and_merge_chapter(
     novel_id: int,
     content: str = Form(...),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
@@ -54,6 +56,9 @@ async def analyze_and_merge_chapter(
     3. 更新小说的写作纲领
     4. 不保存章节内容
     """
+    # 获取用户专属的AI服务
+    user_ai_service = get_user_ai_service(current_user.user_id, db)
+    
     # 获取小说
     novel = db.query(ClassicNovel).filter(
         ClassicNovel.novel_id == novel_id
@@ -65,11 +70,11 @@ async def analyze_and_merge_chapter(
     try:
         # 1. 分析新章节
         print(f"📖 开始分析《{novel.novel_name}》的章节...")
-        new_analysis = await ai_service.analyze_classic_chapter(content)
+        new_analysis = await user_ai_service.analyze_classic_chapter(content)
         
         # 2. 智能合并到现有纲领
         print(f"🔄 合并到现有纲领...")
-        updated_guidelines = await ai_service.merge_chapter_to_guidelines(
+        updated_guidelines = await user_ai_service.merge_chapter_to_guidelines(
             novel_name=novel.novel_name,
             author=novel.author,
             existing_guidelines=novel.writing_guidelines,
@@ -99,7 +104,10 @@ async def analyze_and_merge_chapter(
 
 
 @router.get("/novels")
-async def get_classic_novels(db: Session = Depends(get_db)):
+async def get_classic_novels(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     """获取所有经典小说列表"""
     novels = db.query(ClassicNovel).all()
     
@@ -122,6 +130,7 @@ async def get_classic_novels(db: Session = Depends(get_db)):
 @router.get("/novel/{novel_id}/guidelines")
 async def get_novel_guidelines(
     novel_id: int,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """获取小说的写作纲领"""
@@ -146,6 +155,7 @@ async def get_novel_guidelines(
 @router.delete("/novel/{novel_id}")
 async def delete_novel(
     novel_id: int,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """删除经典小说"""

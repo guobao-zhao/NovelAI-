@@ -8,8 +8,9 @@ import json
 from datetime import datetime
 
 from database import get_db
-from models import NovelOutline
-from services.ai_service import ai_service
+from models import NovelOutline, User
+from services.ai_service import ai_service, get_user_ai_service
+from utils.auth import get_current_user
 
 router = APIRouter()
 
@@ -18,14 +19,14 @@ router = APIRouter()
 async def create_outline(
     novel_title: str = Form(...),
     original_outline: str = Form(...),
-    user_id: int = Form(default=1),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """创建小说大纲"""
     try:
         # 创建大纲记录
         outline = NovelOutline(
-            user_id=user_id,
+            user_id=current_user.user_id,
             novel_title=novel_title,
             original_outline=original_outline
         )
@@ -47,9 +48,13 @@ async def create_outline(
 @router.post("/api/outline/{outline_id}/optimize")
 async def optimize_outline(
     outline_id: int,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """使用AI优化大纲"""
+    # 获取用户专属的AI服务
+    user_ai_service = get_user_ai_service(current_user.user_id, db)
+    
     try:
         # 查找大纲
         outline = db.query(NovelOutline).filter(
@@ -60,7 +65,7 @@ async def optimize_outline(
             raise HTTPException(status_code=404, detail="大纲不存在")
         
         # 调用AI优化
-        optimization_result = await ai_service.optimize_novel_outline(
+        optimization_result = await user_ai_service.optimize_novel_outline(
             outline.original_outline,
             outline.novel_title
         )
@@ -94,13 +99,13 @@ async def optimize_outline(
 
 @router.get("/api/outline/list")
 async def list_outlines(
-    user_id: int = 1,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """获取用户的所有大纲"""
     try:
         outlines = db.query(NovelOutline).filter(
-            NovelOutline.user_id == user_id
+            NovelOutline.user_id == current_user.user_id
         ).order_by(NovelOutline.updated_at.desc()).all()
         
         return {
@@ -122,6 +127,7 @@ async def list_outlines(
 @router.get("/api/outline/{outline_id}")
 async def get_outline_detail(
     outline_id: int,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """获取大纲详情"""
@@ -160,6 +166,7 @@ async def update_outline(
     power_system: Optional[str] = Form(default=None),
     character_profiles: Optional[str] = Form(default=None),
     plot_structure: Optional[str] = Form(default=None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """更新大纲（可更新任意字段）"""
@@ -227,9 +234,13 @@ async def optimize_section(
     outline_id: int,
     section_name: str = Form(...),
     user_requirements: Optional[str] = Form(default=None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """优化大纲的特定部分"""
+    # 获取用户专属的AI服务
+    user_ai_service = get_user_ai_service(current_user.user_id, db)
+    
     try:
         # 查找大纲
         outline = db.query(NovelOutline).filter(
@@ -255,7 +266,7 @@ async def optimize_section(
             raise HTTPException(status_code=400, detail="不支持的部分")
         
         # 调用AI优化
-        optimized_content = await ai_service.optimize_section(
+        optimized_content = await user_ai_service.optimize_section(
             section_name=section_name,
             section_content=section_content,
             novel_title=outline.novel_title,
@@ -293,6 +304,7 @@ async def optimize_section(
 @router.delete("/api/outline/{outline_id}")
 async def delete_outline(
     outline_id: int,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """删除大纲"""

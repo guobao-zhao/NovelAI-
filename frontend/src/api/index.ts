@@ -6,9 +6,17 @@ const request = axios.create({
   timeout: 180000, // 增加到3分钟,支持AI长时间处理
 })
 
-// 请求拦截器
+// 请求拦截器 - 自动添加Token
 request.interceptors.request.use(
   (config) => {
+    // 从localStorage获取token
+    const token = localStorage.getItem('access_token')
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`
+      console.log('🔑 添加Token到请求:', config.url, 'Token前10位:', token.substring(0, 10))
+    } else {
+      console.log('⚠️  未找到Token:', config.url)
+    }
     return config
   },
   (error) => {
@@ -16,19 +24,82 @@ request.interceptors.request.use(
   }
 )
 
-// 响应拦截器
+// 响应拦截器 - 处理认证错误
 request.interceptors.response.use(
   (response) => {
     return response.data
   },
   (error) => {
+    // 处理401未授权错误
+    if (error.response && error.response.status === 401) {
+      // 清除token
+      localStorage.removeItem('access_token')
+      localStorage.removeItem('user_info')
+      // 跳转到登录页
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login'
+      }
+    }
     return Promise.reject(error)
   }
 )
 
 export default request
 
-// API接口定义
+// ==================== API接口定义 ====================
+
+// 用户认证和配置API
+export const authAPI = {
+  // 用户注册
+  register: (data: { username: string; email: string; password: string }) =>
+    request.post('/api/auth/register', data),
+  
+  // 用户登录
+  login: (data: { username: string; password: string }) =>
+    request.post('/api/auth/login', data),
+  
+  // 获取当前用户信息
+  getCurrentUser: () => request.get('/api/user/me'),
+}
+
+// AI配置管理API
+export const aiConfigAPI = {
+  // 获取AI配置列表
+  getConfigs: () => request.get('/api/user/ai-configs'),
+  
+  // 创建AI配置
+  createConfig: (data: {
+    provider: string
+    api_key: string
+    model_name: string
+    api_base_url?: string
+    config_name?: string
+  }) => request.post('/api/user/ai-configs', data),
+  
+  // 更新AI配置
+  updateConfig: (configId: number, data: {
+    api_key?: string
+    model_name?: string
+    api_base_url?: string
+    config_name?: string
+  }) => request.put(`/api/user/ai-configs/${configId}`, data),
+  
+  // 激活AI配置
+  activateConfig: (configId: number) =>
+    request.put(`/api/user/ai-configs/${configId}/activate`),
+  
+  // 删除AI配置
+  deleteConfig: (configId: number) =>
+    request.delete(`/api/user/ai-configs/${configId}`),
+  
+  // 测试AI配置
+  testConfig: (data: {
+    provider: string
+    api_key: string
+    model_name: string
+    api_base_url?: string
+  }) => request.post('/api/user/ai-configs/test', data),
+}
 export const classicAPI = {
   // 创建经典小说
   createNovel: (data: any) => {
@@ -55,7 +126,7 @@ export const userChapterAPI = {
   // 上传用户章节
   uploadChapter: (data: FormData) => request.post('/api/user-chapter/upload', data),
   // 改造章节（支持再次改造和使用写作纲领）
-  reviseChapter: (chapterId: number, novelId?: number, outlineId?: number, sourceContent?: string, useGuidelines: boolean = true) => {
+  reviseChapter: (chapterId: number, novelId?: number, outlineId?: number, sourceContent?: string, useGuidelines: boolean = true, userSuggestions?: string) => {
     const params = new URLSearchParams()
     if (novelId) params.append('reference_novel_id', novelId.toString())
     if (outlineId) params.append('outline_id', outlineId.toString())
@@ -63,8 +134,12 @@ export const userChapterAPI = {
     // 使用 JSON body 发送参数
     const body: any = { use_guidelines: useGuidelines }
     if (sourceContent) body.source_content = sourceContent
+    if (userSuggestions) body.user_suggestions = userSuggestions
     return request.post(`/api/user-chapter/${chapterId}/revise?${params.toString()}`, body)
   },
+  // 更新版本内容
+  updateVersionContent: (versionId: number, content: string) => 
+    request.put(`/api/user-chapter/version/${versionId}/content`, { content }),
   // 获取用户章节列表
   getList: () => request.get('/api/user-chapter/list'),
   // 获取章节详情
@@ -128,32 +203,35 @@ export const chatAPI = {
   // 获取可用模型列表
   getModels: () => request.get('/api/chat/models'),
   // 发送聊天消息（流式）
-  sendMessage: (message: string, userId?: number, model?: string) => {
-    // 返回 EventSource 用于接收流式数据
+  sendMessage: (message: string, model?: string) => {
+    // 获取token
+    const token = localStorage.getItem('access_token')
+    const headers: any = {
+      'Content-Type': 'application/json',
+    }
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`
+    }
+    
+    // 返回fetch用于接收流式数据
     return fetch(`http://localhost:8000/api/chat/send`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify({ 
         message, 
-        user_id: userId,
         model: model 
       })
     })
   },
   // 获取聊天历史
-  getHistory: (limit: number = 50, userId?: number) => {
+  getHistory: (limit: number = 50) => {
     const params = new URLSearchParams()
     params.append('limit', limit.toString())
-    if (userId) params.append('user_id', userId.toString())
     return request.get(`/api/chat/history?${params.toString()}`)
   },
   // 清空聊天历史
-  clearHistory: (userId?: number) => {
-    const params = new URLSearchParams()
-    if (userId) params.append('user_id', userId.toString())
-    return request.delete(`/api/chat/history?${params.toString()}`)
+  clearHistory: () => {
+    return request.delete(`/api/chat/history`)
   }
 }
 

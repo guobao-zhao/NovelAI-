@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { userChapterAPI, classicAPI, outlineAPI } from '../api'
+import TextDiffViewer from '../components/TextDiffViewer.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -12,15 +13,50 @@ const chapterId = computed(() => parseInt(route.params.id as string))
 const chapterDetail = ref<any>(null)
 const loading = ref(false)
 const revising = ref(false)
+const saving = ref(false)
 const selectedNovelId = ref<number>()
 const selectedOutlineId = ref<number>()
-const useOutline = ref(false)  // 是否使用大纲
-const useGuidelines = ref(true)  // 是否使用写作纲领（默认启用）
+const useOutline = ref(false)
+const useGuidelines = ref(true)
+const userSuggestions = ref('')
 const novels = ref<any[]>([])
 const outlines = ref<any[]>([])
 
 const compareMode = ref(false)
+const diffMode = ref(false)  // 差异对比模式
 const selectedVersion = ref<any>(null)
+const isEditing = ref(false)
+const editedContent = ref('')
+
+// 润色进度提示
+const revisingProgress = ref('')
+
+// 计算字数
+const originalWordCount = computed(() => {
+  return chapterDetail.value?.original_content?.length || 0
+})
+
+const revisedWordCount = computed(() => {
+  if (isEditing.value) {
+    return editedContent.value.length
+  }
+  return selectedVersion.value?.revised_content?.length || 0
+})
+
+// 计算字数变化
+const wordCountDiff = computed(() => {
+  if (!selectedVersion.value) return 0
+  const diff = revisedWordCount.value - originalWordCount.value
+  return diff
+})
+
+// 监听选中版本变化
+watch(selectedVersion, (newVersion) => {
+  if (newVersion) {
+    editedContent.value = newVersion.revised_content
+    isEditing.value = false
+  }
+})
 
 // 获取章节详情
 const fetchChapterDetail = async () => {
@@ -30,6 +66,7 @@ const fetchChapterDetail = async () => {
     chapterDetail.value = data
     if (data.versions && data.versions.length > 0) {
       selectedVersion.value = data.versions[0]
+      editedContent.value = data.versions[0].revised_content
     }
   } catch (error) {
     ElMessage.error('获取章节详情失败')
@@ -58,75 +95,146 @@ const fetchOutlines = async () => {
   }
 }
 
-// 开始改造（基于原文）
-const startRevise = async () => {
-  ElMessageBox.confirm(
-    '确认要开始AI改造吗？这可能需要几十秒时间。',
-    '确认改造',
-    {
-      confirmButtonText: '开始改造',
-      cancelButtonText: '取消',
-      type: 'warning',
-    }
-  ).then(async () => {
+// 统一的改造处理函数
+const handleRevise = async () => {
+  const hasVersions = chapterDetail.value?.versions?.length > 0
+  const isReRevise = hasVersions && selectedVersion.value
+  
+  // 构建确认消息
+  let confirmMsg = isReRevise 
+    ? '将基于当前版本进行再次优化，确认继续吗？\n\n'
+    : '确认要开始AI改造吗？这可能需要几十秒时间。\n\n'
+  
+  if (isReRevise && isEditing.value) {
+    confirmMsg += '⚠️ 将使用您编辑后的内容进行改造\n'
+  }
+  if (selectedNovelId.value) {
+    const novel = novels.value.find(n => n.novel_id === selectedNovelId.value)
+    confirmMsg += `📚 参考风格：${novel?.novel_name}\n`
+  }
+  if (userSuggestions.value.trim()) {
+    confirmMsg += `✍️ 您的要求：${userSuggestions.value.substring(0, 50)}${userSuggestions.value.length > 50 ? '...' : ''}\n`
+  }
+  
+  ElMessageBox.confirm(confirmMsg, isReRevise ? '再次改造' : '确认改造', {
+    confirmButtonText: '开始改造',
+    cancelButtonText: '取消',
+    type: 'info',
+    distinguishCancelAndClose: true
+  }).then(async () => {
     revising.value = true
+    revisingProgress.value = isReRevise ? '正在分析当前版本...' : '正在分析章节内容...'
+    
     try {
+      // 模拟进度更新
+      setTimeout(() => { revisingProgress.value = '正在应用写作风格...' }, 3000)
+      setTimeout(() => { revisingProgress.value = '正在优化文字表达...' }, 8000)
+      if (!isReRevise) {
+        setTimeout(() => { revisingProgress.value = '正在生成最终版本...' }, 15000)
+      }
+      
+      // 确定要改造的内容
+      let sourceContent = undefined
+      let baseContent = chapterDetail.value.original_content
+      
+      if (isReRevise) {
+        sourceContent = isEditing.value ? editedContent.value : selectedVersion.value.revised_content
+        baseContent = sourceContent
+      }
+      
       const result = await userChapterAPI.reviseChapter(
         chapterId.value,
         selectedNovelId.value,
-        useOutline.value ? selectedOutlineId.value : undefined,  // 只有勾选时才传入大纲ID
-        undefined,  // sourceContent
-        useGuidelines.value  // 传入写作纲领选项
+        useOutline.value ? selectedOutlineId.value : undefined,
+        sourceContent,
+        useGuidelines.value,
+        userSuggestions.value || undefined
       ) as any
       
-      ElMessage.success('改造成功！')
+      revisingProgress.value = ''
+      
+      // 显示改造结果
+      const wordDiff = result.revised_content.length - baseContent.length
+      const diffText = wordDiff > 0 ? `增加了 ${wordDiff} 字` : wordDiff < 0 ? `精简了 ${Math.abs(wordDiff)} 字` : '字数未变'
+      
+      ElMessage.success({
+        message: `✅ 改造成功！${diffText}`,
+        duration: 3000,
+        showClose: true
+      })
+      
       await fetchChapterDetail()
       selectedVersion.value = chapterDetail.value.versions[0]
-      compareMode.value = true
+      compareMode.value = true  // 改造成功后自动进入对比模式
+      diffMode.value = true     // 开启差异对比模式
+      isEditing.value = false
+      
+      // 如果有用户建议，清空建议框（避免重复使用）
+      if (userSuggestions.value.trim()) {
+        ElMessageBox.confirm(
+          '改造完成！是否清空本次改造要求？',
+          '提示',
+          {
+            confirmButtonText: '清空',
+            cancelButtonText: '保留',
+            type: 'info'
+          }
+        ).then(() => {
+          userSuggestions.value = ''
+        }).catch(() => {})
+      }
+      
     } catch (error: any) {
-      ElMessage.error(error.response?.data?.detail || '改造失败')
+      revisingProgress.value = ''
+      ElMessage.error({
+        message: error.response?.data?.detail || '改造失败，请重试',
+        duration: 5000,
+        showClose: true
+      })
     } finally {
       revising.value = false
     }
   }).catch(() => {})
 }
 
-// 再次改造（基于已改造的内容）
-const reviseAgain = async () => {
+// 保存编辑的内容
+const saveEditedContent = async () => {
   if (!selectedVersion.value) {
     ElMessage.warning('请先选择一个改造版本')
     return
   }
   
-  ElMessageBox.confirm(
-    '将基于当前选中的改造版本进行再次优化，确认继续吗？',
-    '再次改造',
-    {
-      confirmButtonText: '开始改造',
-      cancelButtonText: '取消',
-      type: 'warning',
-    }
-  ).then(async () => {
-    revising.value = true
-    try {
-      const result = await userChapterAPI.reviseChapter(
-        chapterId.value,
-        selectedNovelId.value,
-        useOutline.value ? selectedOutlineId.value : undefined,  // 只有勾选时才传入大纲ID
-        selectedVersion.value.revised_content,  // 传入已改造的内容
-        useGuidelines.value  // 传入写作纲领选项
-      ) as any
-      
-      ElMessage.success('再次改造成功！')
-      await fetchChapterDetail()
-      selectedVersion.value = chapterDetail.value.versions[0]
-      compareMode.value = true
-    } catch (error: any) {
-      ElMessage.error(error.response?.data?.detail || '再次改造失败')
-    } finally {
-      revising.value = false
-    }
-  }).catch(() => {})
+  if (editedContent.value === selectedVersion.value.revised_content) {
+    ElMessage.info('内容未修改')
+    isEditing.value = false
+    return
+  }
+  
+  saving.value = true
+  try {
+    await userChapterAPI.updateVersionContent(
+      selectedVersion.value.version_id,
+      editedContent.value
+    )
+    
+    const wordDiff = editedContent.value.length - selectedVersion.value.revised_content.length
+    const diffText = wordDiff > 0 ? `增加了 ${wordDiff} 字` : wordDiff < 0 ? `精简了 ${Math.abs(wordDiff)} 字` : '字数未变'
+    
+    ElMessage.success(`保存成功！${diffText}`)
+    selectedVersion.value.revised_content = editedContent.value
+    isEditing.value = false
+    await fetchChapterDetail()
+  } catch (error: any) {
+    ElMessage.error(error.response?.data?.detail || '保存失败')
+  } finally {
+    saving.value = false
+  }
+}
+
+// 取消编辑
+const cancelEdit = () => {
+  editedContent.value = selectedVersion.value.revised_content
+  isEditing.value = false
 }
 
 // 发布版本
@@ -146,30 +254,21 @@ const publishVersion = async (versionId: number) => {
   }).catch(() => {})
 }
 
-// 文本差异高亮（简单版本）
-const getDiffHtml = (original: string, revised: string) => {
-  // 这里只是简单处理，实际项目可以使用 diff 库
-  return {
-    original: original,
-    revised: revised
-  }
-}
-
-// 复制改造后的内容
+// 复制内容
 const copyRevisedContent = async () => {
   if (!selectedVersion.value) {
     ElMessage.warning('请先选择一个改造版本')
     return
   }
   
+  const contentToCopy = isEditing.value ? editedContent.value : selectedVersion.value.revised_content
+  
   try {
-    // 使用 Clipboard API 复制内容，保持段落格式
-    await navigator.clipboard.writeText(selectedVersion.value.revised_content)
-    ElMessage.success('复制成功！已保留段落格式')
+    await navigator.clipboard.writeText(contentToCopy)
+    ElMessage.success('✅ 复制成功！')
   } catch (error) {
-    // 如果 Clipboard API 失败，使用传统方法
     const textarea = document.createElement('textarea')
-    textarea.value = selectedVersion.value.revised_content
+    textarea.value = contentToCopy
     textarea.style.position = 'fixed'
     textarea.style.opacity = '0'
     document.body.appendChild(textarea)
@@ -177,7 +276,7 @@ const copyRevisedContent = async () => {
     
     try {
       document.execCommand('copy')
-      ElMessage.success('复制成功！已保留段落格式')
+      ElMessage.success('✅ 复制成功！')
     } catch (err) {
       ElMessage.error('复制失败，请手动复制')
     }
@@ -195,182 +294,210 @@ onMounted(() => {
 
 <template>
   <div class="revise-container" v-loading="loading">
-    <el-page-header @back="router.back()" title="返回">
-      <template #content>
-        <div class="header-content">
-          <el-icon :size="24"><Edit /></el-icon>
-          <span>{{ chapterDetail?.chapter_title }}</span>
+    <!-- 页面头部 -->
+    <div class="page-header">
+      <div class="header-left">
+        <el-button @click="router.back()" :icon="'ArrowLeft'" circle size="large" />
+        <div class="header-title">
+          <h1>{{ chapterDetail?.chapter_title }}</h1>
+          <span class="subtitle">章节润色</span>
         </div>
-      </template>
-      <template #extra>
-        <el-space>
-          <el-switch
-            v-model="compareMode"
-            active-text="对比模式"
-            inactive-text="单独显示"
-            v-if="selectedVersion"
-          />
-          <el-button 
-            type="primary" 
-            @click="startRevise" 
-            :loading="revising"
-            v-if="chapterDetail"
-          >
-            <el-icon><MagicStick /></el-icon>
-            {{ revising ? 'AI改造中...' : '开始AI改造' }}
-          </el-button>
-        </el-space>
-      </template>
-    </el-page-header>
+      </div>
+      <div class="header-actions">
+        <el-radio-group v-model="compareMode" v-if="selectedVersion" size="large">
+          <el-radio-button :value="false">单独显示</el-radio-button>
+          <el-radio-button :value="true">对比查看</el-radio-button>
+        </el-radio-group>
+        <el-switch
+          v-if="compareMode && selectedVersion"
+          v-model="diffMode"
+          active-text="差异高亮"
+          inactive-text="普通对比"
+          size="large"
+        />
+      </div>
+    </div>
 
     <div class="content-section" v-if="chapterDetail">
-      <!-- 版本选择与操作 -->
-      <el-card class="versions-card">
+      <!-- 改造设置卡片 -->
+      <el-card class="settings-card">
         <template #header>
-          <div class="card-header-row">
-            <h3 style="margin: 0;">
-              {{ chapterDetail.versions && chapterDetail.versions.length > 0 ? '改造版本' : '开始改造' }}
-            </h3>
-            <div class="header-actions">
-              <!-- 经典小说选择 -->
+          <div class="card-header">
+            <div class="header-title-group">
+              <el-icon :size="20"><Setting /></el-icon>
+              <span>改造设置</span>
+            </div>
+            <div class="version-selector" v-if="chapterDetail.versions && chapterDetail.versions.length > 0">
+              <span class="version-label">版本：</span>
               <el-select 
-                v-model="selectedNovelId" 
-                placeholder="选择经典小说风格" 
-                style="width: 250px; margin-right: 15px;"
-                size="small"
-                clearable
+                v-model="selectedVersion" 
+                placeholder="选择版本" 
+                size="default"
+                style="width: 200px;"
+                value-key="version_id"
               >
                 <el-option
-                  v-for="novel in novels"
-                  :key="novel.novel_id"
-                  :label="`${novel.novel_name}（${novel.author}）`"
-                  :value="novel.novel_id"
+                  v-for="version in chapterDetail.versions"
+                  :key="version.version_id"
+                  :label="`版本 ${chapterDetail.versions.length - chapterDetail.versions.indexOf(version)}`"
+                  :value="version"
                 >
-                  <span>{{ novel.novel_name }}</span>
-                  <el-tag v-if="novel.has_guidelines" type="success" size="small" style="margin-left: 8px;">
-                    已生成纲领
-                  </el-tag>
-                  <el-tag v-if="novel.chapters_analyzed > 0" type="warning" size="small" style="margin-left: 4px;">
-                    {{ novel.chapters_analyzed }}章
-                  </el-tag>
+                  <div class="version-option">
+                    <span>版本 {{ chapterDetail.versions.length - chapterDetail.versions.indexOf(version) }}</span>
+                    <el-tag size="small">{{ version.style_reference }}</el-tag>
+                  </div>
                 </el-option>
               </el-select>
-              
-              <!-- 写作纲领选项 -->
-              <el-tooltip 
-                content="使用作家级写作纲领进行改造，效果更专业！（需要先上传并分析经典小说章节）" 
-                placement="top"
-                v-if="selectedNovelId"
-              >
-                <el-checkbox 
-                  v-model="useGuidelines" 
-                  :disabled="!novels.find(n => n.novel_id === selectedNovelId)?.has_guidelines"
-                  style="margin-right: 15px;"
-                >
-                  使用写作纲领
-                  <el-tag 
-                    v-if="useGuidelines && novels.find(n => n.novel_id === selectedNovelId)?.has_guidelines" 
-                    type="success" 
-                    size="small"
-                  >
-                    作家级
-                  </el-tag>
-                </el-checkbox>
+              <el-tooltip content="系统最多保留最近3个版本" placement="bottom">
+                <el-icon style="color: #6b7280; cursor: help;"><InfoFilled /></el-icon>
               </el-tooltip>
-              
-              <!-- 大纲参考勾选 -->
-              <el-tooltip content="勾选后AI会参考大纲设定进行改造，避免战力失控" placement="top">
-                <el-checkbox v-model="useOutline" :disabled="outlines.length === 0">
-                  参考大纲
-                  <el-tag size="small" type="info" v-if="selectedOutlineId && useOutline">
-                    {{ outlines.find(o => o.outline_id === selectedOutlineId)?.novel_title }}
-                  </el-tag>
-                </el-checkbox>
-              </el-tooltip>
-              
-              <!-- 大纲选择（仅在勾选时显示） -->
-              <el-select 
-                v-if="useOutline && outlines.length > 0" 
-                v-model="selectedOutlineId" 
-                placeholder="选择大纲" 
-                style="width: 200px; margin-left: 10px;"
-                size="small"
-              >
-                <el-option
-                  v-for="outline in outlines"
-                  :key="outline.outline_id"
-                  :label="outline.novel_title"
-                  :value="outline.outline_id"
-                />
-              </el-select>
             </div>
           </div>
         </template>
         
-        <!-- 版本列表 -->
-        <div v-if="chapterDetail.versions && chapterDetail.versions.length > 0">
-          <el-radio-group v-model="selectedVersion" class="version-list">
-            <el-radio 
-              v-for="version in chapterDetail.versions" 
-              :key="version.version_id"
-              :value="version"
-              class="version-item"
+        <div class="settings-content">
+          <!-- 风格选择 -->
+          <div class="setting-row">
+            <label class="setting-label">经典风格</label>
+            <el-select 
+              v-model="selectedNovelId" 
+              placeholder="选择经典小说风格（可选）" 
+              style="flex: 1;"
+              clearable
             >
-              <div class="version-info">
-                <span class="version-title">版本 {{ chapterDetail.versions.length - chapterDetail.versions.indexOf(version) }}</span>
-                <el-tag size="small" type="success">{{ version.style_reference }}</el-tag>
-                <el-tag size="small" v-if="version.is_published" type="warning">已发布</el-tag>
-                <span class="version-date">{{ new Date(version.created_at).toLocaleString() }}</span>
-              </div>
-            </el-radio>
-          </el-radio-group>
+              <el-option
+                v-for="novel in novels"
+                :key="novel.novel_id"
+                :label="`${novel.novel_name}（${novel.author}）`"
+                :value="novel.novel_id"
+              >
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <span>{{ novel.novel_name }}</span>
+                  <el-tag v-if="novel.has_guidelines" type="success" size="small">纲领</el-tag>
+                  <el-tag v-if="novel.chapters_analyzed > 0" size="small">{{ novel.chapters_analyzed }}章</el-tag>
+                </div>
+              </el-option>
+            </el-select>
+            
+            <el-checkbox 
+              v-if="selectedNovelId"
+              v-model="useGuidelines" 
+              :disabled="!novels.find(n => n.novel_id === selectedNovelId)?.has_guidelines"
+              style="margin-left: 12px;"
+            >
+              使用写作纲领
+            </el-checkbox>
+          </div>
           
-          <!-- 操作按钮组 -->
+          <!-- 大纲参考 -->
+          <div class="setting-row">
+            <label class="setting-label">大纲参考</label>
+            <el-checkbox v-model="useOutline" :disabled="outlines.length === 0">
+              参考大纲设定
+            </el-checkbox>
+            
+            <el-select 
+              v-if="useOutline && outlines.length > 0" 
+              v-model="selectedOutlineId" 
+              placeholder="选择大纲" 
+              style="flex: 1; margin-left: 12px;"
+            >
+              <el-option
+                v-for="outline in outlines"
+                :key="outline.outline_id"
+                :label="outline.novel_title"
+                :value="outline.outline_id"
+              />
+            </el-select>
+          </div>
+          
+          <!-- 用户意见 -->
+          <div class="setting-row full-width">
+            <label class="setting-label">
+              改造要求
+              <el-tooltip content="输入您的具体要求，AI会根据要求进行针对性改造" placement="top">
+                <el-icon style="margin-left: 4px; color: #909399;"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </label>
+            <el-input
+              v-model="userSuggestions"
+              type="textarea"
+              :rows="3"
+              placeholder="例如：增强打斗场面描写、突出主角心理活动、加快节奏等..."
+              maxlength="500"
+              show-word-limit
+            />
+          </div>
+          
+          <!-- 操作按钮 -->
           <div class="action-buttons">
             <el-button 
               type="primary" 
-              @click="reviseAgain" 
+              size="large"
+              @click="handleRevise" 
               :loading="revising"
+              :disabled="revising"
             >
-              <el-icon><Refresh /></el-icon>
-              {{ revising ? 'AI改造中...' : 'AI改造（基于选中版本）' }}
+              <el-icon v-if="!revising"><MagicStick /></el-icon>
+              <span v-if="revising" class="loading-text">
+                <el-icon class="is-loading"><Loading /></el-icon>
+                {{ revisingProgress || 'AI改造中...' }}
+              </span>
+              <span v-else>
+                {{ chapterDetail?.versions?.length > 0 ? '再次改造' : '开始AI改造' }}
+              </span>
             </el-button>
+            
             <el-button 
               v-if="selectedVersion && !selectedVersion.is_published"
               type="success" 
+              size="large"
               @click="publishVersion(selectedVersion.version_id)"
             >
               <el-icon><Upload /></el-icon>
-              发布此版本
+              发布版本
             </el-button>
           </div>
-        </div>
-        
-        <!-- 首次改造提示 -->
-        <div v-else class="first-revise-hint">
-          <el-empty description="还没有改造版本">
-            <el-button 
-              type="primary" 
-              size="large"
-              @click="startRevise" 
-              :loading="revising"
-            >
-              <el-icon><MagicStick /></el-icon>
-              {{ revising ? 'AI改造中...' : '开始AI改造' }}
-            </el-button>
-          </el-empty>
         </div>
       </el-card>
 
       <!-- 内容展示 -->
       <div v-if="compareMode && selectedVersion" class="compare-view">
-        <el-row :gutter="20">
+        <!-- 差异对比模式 -->
+        <el-card v-if="diffMode" class="diff-card">
+          <template #header>
+            <div class="content-header">
+              <div class="title-group">
+                <span class="content-title">文本差异对比</span>
+                <el-tag type="info" size="small">{{ selectedVersion.style_reference }}</el-tag>
+              </div>
+              <div class="actions-group">
+                <el-tooltip content="关闭差异对比">
+                  <el-button 
+                    @click="diffMode = false"
+                    :icon="'Close'"
+                    circle
+                    size="small"
+                  />
+                </el-tooltip>
+              </div>
+            </div>
+          </template>
+          <TextDiffViewer 
+            :original-text="chapterDetail.original_content"
+            :revised-text="selectedVersion.revised_content"
+          />
+        </el-card>
+        
+        <!-- 普通对比模式 -->
+        <el-row v-else :gutter="20">
+          <!-- 原文 -->
           <el-col :span="12">
-            <el-card>
+            <el-card class="content-card">
               <template #header>
-                <div class="card-header">
-                  <span>原文</span>
-                  <el-tag type="info">{{ chapterDetail.original_content.length }} 字</el-tag>
+                <div class="content-header">
+                  <span class="content-title">原文</span>
+                  <el-tag>{{ originalWordCount }} 字</el-tag>
                 </div>
               </template>
               <div class="content-display">
@@ -378,60 +505,158 @@ onMounted(() => {
               </div>
             </el-card>
           </el-col>
+          
+          <!-- 改造后 -->
           <el-col :span="12">
-            <el-card>
+            <el-card class="content-card revised-card">
               <template #header>
-                <div class="card-header">
-                  <span>改造后</span>
-                  <el-space>
-                    <el-tag type="success">{{ selectedVersion.revised_content.length }} 字</el-tag>
-                    <el-button 
-                      type="primary" 
-                      size="small" 
-                      @click="copyRevisedContent"
-                      :icon="DocumentCopy"
-                    >
-                      复制改造内容
-                    </el-button>
-                  </el-space>
+                <div class="content-header">
+                  <div class="title-group">
+                    <span class="content-title">改造后</span>
+                    <el-tag v-if="isEditing" type="warning" size="small">编辑中</el-tag>
+                  </div>
+                  <div class="actions-group">
+                    <el-tag type="success">
+                      {{ revisedWordCount }} 字
+                      <span v-if="wordCountDiff !== 0" style="margin-left: 4px;">
+                        ({{ wordCountDiff > 0 ? '+' : '' }}{{ wordCountDiff }})
+                      </span>
+                    </el-tag>
+                    <div class="icon-buttons">
+                      <el-tooltip content="编辑内容" v-if="!isEditing">
+                        <el-button 
+                          @click="isEditing = true"
+                          :icon="'Edit'"
+                          circle
+                          size="small"
+                        />
+                      </el-tooltip>
+                      <el-tooltip content="保存修改" v-if="isEditing">
+                        <el-button 
+                          type="success"
+                          @click="saveEditedContent"
+                          :loading="saving"
+                          :icon="'Check'"
+                          circle
+                          size="small"
+                        />
+                      </el-tooltip>
+                      <el-tooltip content="取消编辑" v-if="isEditing">
+                        <el-button 
+                          @click="cancelEdit"
+                          :icon="'Close'"
+                          circle
+                          size="small"
+                        />
+                      </el-tooltip>
+                      <el-tooltip content="复制内容" v-if="!isEditing">
+                        <el-button 
+                          @click="copyRevisedContent"
+                          :icon="'DocumentCopy'"
+                          circle
+                          size="small"
+                        />
+                      </el-tooltip>
+                    </div>
+                  </div>
                 </div>
               </template>
-              <div class="content-display revised">
-                {{ selectedVersion.revised_content }}
+              <div class="content-display revised-content">
+                <el-input
+                  v-if="isEditing"
+                  v-model="editedContent"
+                  type="textarea"
+                  :autosize="{ minRows: 20, maxRows: 40 }"
+                  class="content-textarea"
+                />
+                <div v-else class="content-text">
+                  {{ editedContent }}
+                </div>
               </div>
             </el-card>
           </el-col>
         </el-row>
       </div>
 
+      <!-- 单独显示模式 -->
       <div v-else-if="selectedVersion" class="single-view">
-        <el-card>
+        <el-card class="content-card revised-card">
           <template #header>
-            <div class="card-header">
-              <span>改造后的章节</span>
-              <el-space>
-                <el-tag type="success">{{ selectedVersion.style_reference }}</el-tag>
-                <el-button 
-                  type="primary" 
-                  size="small" 
-                  @click="copyRevisedContent"
-                  :icon="DocumentCopy"
-                >
-                  复制改造内容
-                </el-button>
-              </el-space>
+            <div class="content-header">
+              <div class="title-group">
+                <span class="content-title">改造后的章节</span>
+                <el-tag>{{ selectedVersion.style_reference }}</el-tag>
+                <el-tag v-if="isEditing" type="warning" size="small">编辑中</el-tag>
+              </div>
+              <div class="actions-group">
+                <el-tag type="success">
+                  {{ revisedWordCount }} 字
+                  <span v-if="wordCountDiff !== 0" style="margin-left: 4px;">
+                    ({{ wordCountDiff > 0 ? '+' : '' }}{{ wordCountDiff }})
+                  </span>
+                </el-tag>
+                <div class="icon-buttons">
+                  <el-tooltip content="编辑内容" v-if="!isEditing">
+                    <el-button 
+                      @click="isEditing = true"
+                      :icon="'Edit'"
+                      circle
+                      size="small"
+                    />
+                  </el-tooltip>
+                  <el-tooltip content="保存修改" v-if="isEditing">
+                    <el-button 
+                      type="success"
+                      @click="saveEditedContent"
+                      :loading="saving"
+                      :icon="'Check'"
+                      circle
+                      size="small"
+                    />
+                  </el-tooltip>
+                  <el-tooltip content="取消编辑" v-if="isEditing">
+                    <el-button 
+                      @click="cancelEdit"
+                      :icon="'Close'"
+                      circle
+                      size="small"
+                    />
+                  </el-tooltip>
+                  <el-tooltip content="复制内容" v-if="!isEditing">
+                    <el-button 
+                      @click="copyRevisedContent"
+                      :icon="'DocumentCopy'"
+                      circle
+                      size="small"
+                    />
+                  </el-tooltip>
+                </div>
+              </div>
             </div>
           </template>
-          <div class="content-display">
-            {{ selectedVersion.revised_content }}
+          <div class="content-display revised-content">
+            <el-input
+              v-if="isEditing"
+              v-model="editedContent"
+              type="textarea"
+              :autosize="{ minRows: 20, maxRows: 40 }"
+              class="content-textarea"
+            />
+            <div v-else class="content-text">
+              {{ editedContent }}
+            </div>
           </div>
         </el-card>
       </div>
 
+      <!-- 原始章节 -->
       <div v-else class="single-view">
-        <el-card>
+        <el-card class="content-card">
           <template #header>
-            <span>原始章节</span>
+            <div class="content-header">
+              <span class="content-title">原始章节</span>
+              <el-tag>{{ originalWordCount }} 字</el-tag>
+            </div>
           </template>
           <div class="content-display">
             {{ chapterDetail.original_content }}
@@ -444,70 +669,82 @@ onMounted(() => {
 
 <style scoped>
 .revise-container {
-  width: 100%;
-  padding: 0 60px;
-  box-sizing: border-box;
+  min-height: 100vh;
+  background: #f8f9fa;
+  padding: 24px 60px;
 }
 
-.header-content {
+/* 页面头部 */
+.page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 24px;
+  padding: 20px 24px;
+  background: linear-gradient(to right, #ffffff, #f9fafb);
+  border-radius: 12px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  border: 1px solid #e5e7eb;
+}
+
+.header-left {
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-size: 18px;
+  gap: 16px;
+}
+
+.header-title h1 {
+  margin: 0;
+  font-size: 20px;
   font-weight: 600;
+  color: #1f2937;
 }
 
+.subtitle {
+  font-size: 13px;
+  color: #6b7280;
+  margin-left: 8px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.header-actions .el-radio-group {
+  background: #f3f4f6;
+  padding: 4px;
+  border-radius: 8px;
+}
+
+.header-actions .el-switch {
+  --el-switch-on-color: #10b981;
+}
+
+/* 内容区域 */
 .content-section {
-  margin-top: 30px;
-}
-
-.settings-card,
-.versions-card {
-  margin-bottom: 20px;
-}
-
-.settings-card h3,
-.versions-card h3 {
-  margin: 0 0 20px 0;
-  font-size: 18px;
-  color: #333;
-}
-
-.version-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  width: 100%;
+  gap: 20px;
 }
 
-.version-item {
-  width: 100%;
-  padding: 10px;
-  border: 1px solid #eee;
-  border-radius: 8px;
-  transition: all 0.3s;
+/* 设置卡片 */
+.settings-card {
+  border-radius: 12px;
+  border: 1px solid #e5e7eb;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  transition: box-shadow 0.2s ease;
 }
 
-.version-item:hover {
-  background: #f5f7fa;
+.settings-card:hover {
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
 }
 
-.version-info {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-}
-
-.version-title {
-  font-weight: 600;
-  color: #333;
-}
-
-.version-date {
-  margin-left: auto;
-  color: #999;
-  font-size: 12px;
+.settings-card :deep(.el-card__header) {
+  background: #ffffff;
+  border-bottom: 1px solid #e5e7eb;
+  padding: 16px 20px;
 }
 
 .card-header {
@@ -516,50 +753,313 @@ onMounted(() => {
   align-items: center;
 }
 
-.card-header-row {
+.header-title-group {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 600;
+  color: #1f2937;
+}
+
+.version-selector {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #f3f4f6;
+  border-radius: 8px;
+}
+
+.version-label {
+  font-size: 14px;
+  color: #374151;
+  font-weight: 600;
+}
+
+.version-selector .el-select {
+  border-radius: 6px;
+}
+
+.version-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
   width: 100%;
 }
 
-.header-actions {
+/* 设置内容 */
+.settings-content {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 4px 0;
+}
+
+.setting-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
+}
+
+.setting-row.full-width {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.setting-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: #374151;
+  min-width: 80px;
+  display: flex;
+  align-items: center;
 }
 
 .action-buttons {
   display: flex;
-  gap: 10px;
-  margin-top: 20px;
+  gap: 12px;
   padding-top: 20px;
-  border-top: 1px solid #eee;
+  margin-top: 12px;
+  border-top: 2px solid #f3f4f6;
 }
 
-.first-revise-hint {
-  padding: 40px 0;
+.action-buttons .el-button {
+  font-weight: 500;
+  transition: all 0.2s ease;
 }
 
+.action-buttons .el-button:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+}
+
+.loading-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.loading-text .is-loading {
+  animation: rotating 1.5s linear infinite;
+}
+
+@keyframes rotating {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+/* 内容卡片 */
+.content-card {
+  border-radius: 12px;
+  border: 1px solid #e5e7eb;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+  height: 100%;
+}
+
+.diff-card {
+  border-radius: 12px;
+  border: 1px solid #e5e7eb;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  height: 650px;
+}
+
+.diff-card :deep(.el-card__body) {
+  padding: 0;
+  height: calc(100% - 60px);
+}
+
+.diff-card :deep(.el-card__header) {
+  background: linear-gradient(to right, #f0f9ff, #fef3c7);
+  border-bottom: 2px solid #e5e7eb;
+  padding: 14px 20px;
+}
+
+.content-card :deep(.el-card__header) {
+  background: #f9fafb;
+  border-bottom: 1px solid #e5e7eb;
+  padding: 14px 20px;
+}
+
+.revised-card :deep(.el-card__header) {
+  background: #fef3c7;
+  border-bottom: 1px solid #fde68a;
+}
+
+.content-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.content-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #1f2937;
+}
+
+.actions-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.icon-buttons {
+  display: flex;
+  gap: 6px;
+}
+
+/* 内容显示区域 */
 .content-display {
   line-height: 2;
   white-space: pre-wrap;
   word-wrap: break-word;
-  max-height: 600px;
+  min-height: 500px;
+  max-height: 700px;
   overflow-y: auto;
   padding: 20px;
-  background: #fafafa;
+  font-size: 15px;
+  color: #1f2937;
+  background: #ffffff;
+}
+
+.revised-content {
+  background: #fffbeb;
+}
+
+.content-text {
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+
+.content-textarea :deep(textarea) {
+  line-height: 2;
+  font-size: 15px;
+  color: #1f2937;
+  border: 1px solid #e5e7eb;
+  background: white;
+  padding: 12px;
   border-radius: 8px;
-  color: #333;
 }
 
-.content-display.revised {
-  background: #f0f9ff;
+.content-textarea :deep(.el-textarea__inner) {
+  box-shadow: none;
 }
 
-.compare-view,
+.content-textarea :deep(.el-textarea__inner):focus {
+  border-color: #3b82f6;
+}
+
+/* 对比视图 */
+.compare-view {
+  width: 100%;
+  animation: fadeIn 0.3s ease-in-out;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 单独视图 */
 .single-view {
-  margin-top: 20px;
+  width: 100%;
+  animation: fadeIn 0.3s ease-in-out;
+}
+
+.single-view .content-card {
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+/* 滚动条样式 */
+.content-display::-webkit-scrollbar {
+  width: 6px;
+}
+
+.content-display::-webkit-scrollbar-track {
+  background: #f3f4f6;
+  border-radius: 3px;
+}
+
+.content-display::-webkit-scrollbar-thumb {
+  background: #d1d5db;
+  border-radius: 3px;
+}
+
+.content-display::-webkit-scrollbar-thumb:hover {
+  background: #9ca3af;
+}
+
+/* 响应式 */
+@media (max-width: 1400px) {
+  .revise-container {
+    padding: 20px 30px;
+  }
+  
+  .diff-card {
+    height: 550px;
+  }
+}
+
+@media (max-width: 768px) {
+  .revise-container {
+    padding: 16px 20px;
+  }
+  
+  .page-header {
+    flex-direction: column;
+    gap: 16px;
+    align-items: flex-start;
+  }
+  
+  .header-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+  
+  .diff-card {
+    height: 500px;
+  }
+  
+  .diff-content {
+    grid-template-columns: 1fr;
+  }
+  
+  .action-buttons {
+    flex-direction: column;
+    width: 100%;
+  }
+  
+  .action-buttons .el-button {
+    width: 100%;
+  }
+  
+  .setting-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  
+  .setting-label {
+    min-width: auto;
+  }
 }
 </style>
-

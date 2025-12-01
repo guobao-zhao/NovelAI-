@@ -4,18 +4,27 @@
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, Body
 from sqlalchemy.orm import Session
 from typing import Optional
+from pydantic import BaseModel
 import os
 import shutil
 import json
 from datetime import datetime
 
 from database import get_db
-from models import UserChapter, RevisedVersion, ClassicNovel, NovelOutline
-from services.ai_service import ai_service
+from models import UserChapter, RevisedVersion, ClassicNovel, NovelOutline, User
+from services.ai_service import ai_service, get_user_ai_service, AIService
 from utils.file_parser import FileParser
+from utils.auth import get_current_user
 from config import settings
 
 router = APIRouter(prefix="/api/user-chapter", tags=["用户章节"])
+
+
+class ReviseRequest(BaseModel):
+    """改造请求模型"""
+    use_guidelines: bool = True
+    source_content: Optional[str] = None
+    user_suggestions: Optional[str] = None
 
 
 @router.post("/upload")
@@ -23,7 +32,7 @@ async def upload_user_chapter(
     chapter_title: str = Form(...),
     file: Optional[UploadFile] = File(None),
     content: Optional[str] = Form(None),
-    user_id: int = Form(1),  # 暂时hardcode
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """上传用户章节（支持文件上传或直接粘贴文本）"""
@@ -60,7 +69,7 @@ async def upload_user_chapter(
     
     # 创建用户章节记录
     user_chapter = UserChapter(
-        user_id=user_id,
+        user_id=current_user.user_id,
         chapter_title=chapter_title,
         original_content=chapter_content
     )
@@ -79,13 +88,20 @@ async def upload_user_chapter(
 @router.post("/{user_chapter_id}/revise")
 async def revise_chapter(
     user_chapter_id: int,
+    request: ReviseRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     reference_novel_id: Optional[int] = None,
     outline_id: Optional[int] = None,
-    use_guidelines: bool = Body(default=True, embed=True),  # 是否使用写作纲领（默认使用）
-    source_content: Optional[str] = Body(default=None, embed=True),  # 可以基于已改造的内容再次改造
 ):
     """改造用户章节（支持使用写作纲领或传统章节分析）"""
+    
+    # 获取用户专属的AI服务
+    user_ai_service = get_user_ai_service(current_user.user_id, db)
+    
+    use_guidelines = request.use_guidelines
+    source_content = request.source_content
+    user_suggestions = request.user_suggestions
     
     # 获取用户章节
     user_chapter = db.query(UserChapter).filter(
@@ -178,16 +194,20 @@ async def revise_chapter(
     # 组合风格知识和大纲信息
     full_context = style_knowledge + outline_context
     
-    # 调用AI改造
+    # 添加用户的意见和建议
+    if user_suggestions and user_suggestions.strip():
+        full_context += f"\n\n【用户特别要求】\n{user_suggestions}\n"
+    
+    # 调用AI改造（使用用户专属的AI服务）
     try:
-        revised_content = await ai_service.revise_user_chapter(
+        revised_content = await user_ai_service.revise_user_chapter(
             content_to_revise,
             full_context,
             novel_name
         )
         
         # 格式化内容：添加段落首行缩进
-        formatted_content = ai_service.format_chapter_content(revised_content)
+        formatted_content = user_ai_service.format_chapter_content(revised_content)
         
         # 计算新版本号
         current_version_count = len(existing_versions)
@@ -220,12 +240,12 @@ async def revise_chapter(
 
 @router.get("/list")
 async def get_user_chapters(
-    user_id: int = 1,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """获取用户章节列表"""
     chapters = db.query(UserChapter).filter(
-        UserChapter.user_id == user_id
+        UserChapter.user_id == current_user.user_id
     ).order_by(UserChapter.created_at.desc()).all()
     
     result = []
@@ -276,6 +296,31 @@ async def get_user_chapter_detail(
             "created_at": v.created_at,
             "is_published": v.is_published
         } for v in versions]
+    }
+
+
+@router.put("/version/{version_id}/content")
+async def update_version_content(
+    version_id: int,
+    content: str = Body(..., embed=True),
+    db: Session = Depends(get_db)
+):
+    """更新改造版本的内容"""
+    version = db.query(RevisedVersion).filter(
+        RevisedVersion.version_id == version_id
+    ).first()
+    
+    if not version:
+        raise HTTPException(status_code=404, detail="版本不存在")
+    
+    # 更新内容
+    version.revised_content = content
+    db.commit()
+    
+    return {
+        "message": "保存成功",
+        "version_id": version_id,
+        "content_length": len(content)
     }
 
 

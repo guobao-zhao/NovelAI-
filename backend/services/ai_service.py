@@ -21,14 +21,75 @@ from config import settings
 
 
 class AIService:
-    """AI服务类"""
+    """AI服务类（支持用户配置隔离）"""
     
-    def __init__(self):
-        """初始化AI服务"""
+    def __init__(self, user_config: Optional[Dict] = None):
+        """
+        初始化AI服务
+        
+        Args:
+            user_config: 用户配置字典，包含：
+                - provider: 'openai', 'dashscope', 'wenxin'
+                - api_key: API密钥
+                - model_name: 模型名称
+                - api_base_url: 可选，自定义API地址
+        """
         self.use_dashscope = False
         self.use_openai = False
         self.chat_client = None  # 聊天专用客户端
+        self.model = None
+        self.provider = None
         
+        # 如果提供了用户配置，使用用户配置
+        if user_config:
+            self._init_from_user_config(user_config)
+        else:
+            # 否则使用系统默认配置（向后兼容）
+            self._init_from_system_config()
+    
+    def _init_from_user_config(self, config: Dict):
+        """从用户配置初始化"""
+        self.provider = config.get('provider')
+        api_key = config.get('api_key')
+        model_name = config.get('model_name')
+        api_base_url = config.get('api_base_url')
+        
+        if self.provider == 'dashscope':
+            if dashscope is None:
+                raise Exception("未安装dashscope库，请运行: pip install dashscope")
+            
+            dashscope.api_key = api_key
+            self.use_dashscope = True
+            self.model = model_name
+            print(f"✅ 使用用户配置：阿里百炼 - {model_name}")
+            
+            # 初始化聊天专用客户端
+            if OpenAI:
+                self.chat_client = OpenAI(
+                    api_key=api_key,
+                    base_url=api_base_url or "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                )
+        
+        elif self.provider == 'openai':
+            if openai is None:
+                raise Exception("未安装openai库")
+            
+            self.use_openai = True
+            self.model = model_name
+            print(f"✅ 使用用户配置：OpenAI - {model_name}")
+            
+            # 初始化客户端
+            if OpenAI:
+                self.chat_client = OpenAI(
+                    api_key=api_key,
+                    base_url=api_base_url
+                )
+        
+        else:
+            raise Exception(f"不支持的provider: {self.provider}")
+    
+    def _init_from_system_config(self):
+        """从系统配置初始化（向后兼容）"""
         # 优先使用阿里百炼
         if settings.DASHSCOPE_API_KEY:
             if dashscope is None:
@@ -36,7 +97,9 @@ class AIService:
             else:
                 dashscope.api_key = settings.DASHSCOPE_API_KEY
                 self.use_dashscope = True
-                print("✅ 使用阿里百炼（DashScope）")
+                self.provider = 'dashscope'
+                self.model = 'deepseek-r1'
+                print("✅ 使用系统配置：阿里百炼（DashScope）")
                 
                 # 初始化聊天专用客户端（使用 OpenAI 兼容模式）
                 if OpenAI:
@@ -54,7 +117,8 @@ class AIService:
                 openai.api_key = settings.OPENAI_API_KEY
                 self.model = settings.OPENAI_MODEL
                 self.use_openai = True
-                print("✅ 使用OpenAI")
+                self.provider = 'openai'
+                print("✅ 使用系统配置：OpenAI")
     
     async def analyze_classic_chapter(self, content: str) -> Dict:
         """
@@ -193,7 +257,7 @@ class AIService:
             
             def _sync_call():
                 response = Generation.call(
-                    model='deepseek-r1',  # 使用通义千问Plus模型
+                    model=self.model or 'deepseek-r1',  # 使用配置的模型
                     prompt=prompt,
                     result_format='message'
                 )
@@ -855,6 +919,83 @@ class AIService:
         }
 
 
-# 创建全局AI服务实例
+# 创建全局AI服务实例（向后兼容，使用系统配置）
 ai_service = AIService()
+
+
+# ==================== 用户专属AI服务工厂 ====================
+
+from fastapi import Depends, HTTPException
+from sqlalchemy.orm import Session
+
+
+def get_user_ai_service(user_id: int, db: Session) -> AIService:
+    """
+    根据用户ID获取其专属的AI服务实例
+    
+    Args:
+        user_id: 用户ID
+        db: 数据库会话
+        
+    Returns:
+        AIService实例
+        
+    Raises:
+        HTTPException: 用户未配置AI或配置无效
+    """
+    from models import UserAIConfig
+    from api.user import decrypt_api_key
+    
+    # 查找用户的活跃配置
+    config = db.query(UserAIConfig).filter(
+        UserAIConfig.user_id == user_id,
+        UserAIConfig.is_active == True
+    ).first()
+    
+    if not config:
+        raise HTTPException(
+            status_code=400,
+            detail="请先在用户中心配置并激活大模型"
+        )
+    
+    # 解密API Key
+    try:
+        decrypted_key = decrypt_api_key(config.api_key)
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"解密API Key失败: {str(e)}"
+        )
+    
+    # 构建配置字典
+    user_config = {
+        'provider': config.provider,
+        'api_key': decrypted_key,
+        'model_name': config.model_name,
+        'api_base_url': config.api_base_url
+    }
+    
+    # 创建用户专属的AI服务实例
+    try:
+        return AIService(user_config=user_config)
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"初始化AI服务失败: {str(e)}"
+        )
+
+
+async def get_ai_service_dependency(
+    current_user = Depends(None),  # 将在使用时替换为真实的get_current_user
+    db: Session = Depends(None)     # 将在使用时替换为真实的get_db
+) -> AIService:
+    """
+    FastAPI依赖注入：获取当前用户的AI服务
+    
+    这是一个占位函数，实际使用时需要在各个API中明确指定依赖
+    """
+    if current_user is None:
+        raise HTTPException(status_code=401, detail="需要登录")
+    
+    return get_user_ai_service(current_user.user_id, db)
 

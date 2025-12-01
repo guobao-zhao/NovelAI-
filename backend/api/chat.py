@@ -11,8 +11,9 @@ import json
 import os
 
 from database import get_db
-from models import ChatMessage
-from services.ai_service import ai_service
+from models import ChatMessage, User
+from services.ai_service import ai_service, get_user_ai_service
+from utils.auth import get_current_user
 
 router = APIRouter(prefix="/api/chat", tags=["聊天"])
 
@@ -33,7 +34,9 @@ class MessageResponse(BaseModel):
 
 
 @router.get("/models")
-async def get_available_models():
+async def get_available_models(
+    current_user: User = Depends(get_current_user)
+):
     """
     获取可用的模型列表
     """
@@ -50,17 +53,21 @@ async def get_available_models():
 @router.post("/send")
 async def send_message(
     request: ChatRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
     发送聊天消息并获取流式响应
     """
+    # 获取用户专属的AI服务
+    user_ai_service = get_user_ai_service(current_user.user_id, db)
+    
     try:
         # 获取使用的模型
         model = request.model or "qwen3-max-preview"
         # 1. 保存用户消息到数据库
         user_message = ChatMessage(
-            user_id=request.user_id,
+            user_id=current_user.user_id,
             role="user",
             content=request.message
         )
@@ -97,7 +104,7 @@ async def send_message(
             
             try:
                 # 流式获取AI响应（传入指定的模型）
-                async for chunk in ai_service.chat_stream(messages, model=model):
+                async for chunk in user_ai_service.chat_stream(messages, model=model):
                     full_response += chunk
                     # 返回数据给前端（SSE格式）
                     # 每个 chunk 单独发送，确保立即传输
@@ -105,7 +112,7 @@ async def send_message(
                 
                 # 5. 保存AI响应到数据库
                 assistant_message = ChatMessage(
-                    user_id=request.user_id,
+                    user_id=current_user.user_id,
                     role="assistant",
                     content=full_response
                 )
@@ -137,17 +144,14 @@ async def send_message(
 @router.get("/history")
 async def get_chat_history(
     limit: int = 50,
-    user_id: Optional[int] = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
     获取聊天历史记录
     """
     try:
-        query = db.query(ChatMessage)
-        
-        if user_id:
-            query = query.filter(ChatMessage.user_id == user_id)
+        query = db.query(ChatMessage).filter(ChatMessage.user_id == current_user.user_id)
         
         messages = query.order_by(
             ChatMessage.created_at.desc()
@@ -173,17 +177,14 @@ async def get_chat_history(
 
 @router.delete("/history")
 async def clear_chat_history(
-    user_id: Optional[int] = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
     清空聊天历史记录
     """
     try:
-        query = db.query(ChatMessage)
-        
-        if user_id:
-            query = query.filter(ChatMessage.user_id == user_id)
+        query = db.query(ChatMessage).filter(ChatMessage.user_id == current_user.user_id)
         
         deleted_count = query.delete()
         db.commit()
